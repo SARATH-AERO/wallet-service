@@ -1,0 +1,138 @@
+package com.fintech.walletservice.transaction.internal;
+
+import com.fintech.walletservice.common.util.MoneyUtils;
+import com.fintech.walletservice.idempotency.IdempotencyFacade;
+import com.fintech.walletservice.idempotency.IdempotencyFacade.IdempotencyResult;
+import com.fintech.walletservice.ledger.LedgerFacade;
+import com.fintech.walletservice.transaction.api.dto.TransactionResponse;
+import com.fintech.walletservice.transaction.api.dto.TransferRequest;
+import com.fintech.walletservice.user.UserFacade;
+import com.fintech.walletservice.wallet.WalletFacade;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+
+@Service
+public class TransferService {
+
+	private static final Set<String> SUPPORTED_CURRENCIES = Set.of("INR");
+
+	private final TransactionRepository transactionRepository;
+	private final UserFacade userFacade;
+	private final WalletFacade walletFacade;
+	private final LedgerFacade ledgerFacade;
+	private final IdempotencyFacade idempotencyFacade;
+	private final TransactionTemplate transactionTemplate;
+
+	public TransferService(
+			TransactionRepository transactionRepository,
+			UserFacade userFacade,
+			WalletFacade walletFacade,
+			LedgerFacade ledgerFacade,
+			IdempotencyFacade idempotencyFacade,
+			TransactionTemplate transactionTemplate
+	) {
+		this.transactionRepository = transactionRepository;
+		this.userFacade = userFacade;
+		this.walletFacade = walletFacade;
+		this.ledgerFacade = ledgerFacade;
+		this.idempotencyFacade = idempotencyFacade;
+		this.transactionTemplate = transactionTemplate;
+	}
+
+	public IdempotencyResult<TransactionResponse> transfer(
+			Long senderUserId,
+			String idempotencyKey,
+			TransferRequest request
+	) {
+		String currency = (request.currency() == null || request.currency().isBlank())
+				? "INR"
+				: request.currency().toUpperCase().trim();
+
+		if (!SUPPORTED_CURRENCIES.contains(currency)) {
+			throw new IllegalArgumentException("Unsupported currency for transfer: " + currency);
+		}
+
+		BigDecimal scaledAmount = MoneyUtils.requirePositiveScale4(request.amount(), "Amount");
+		TransferRequest normalizedRequest = new TransferRequest(
+				request.receiverEmail().toLowerCase().trim(),
+				scaledAmount,
+				currency
+		);
+
+		return idempotencyFacade.executeIdempotent(
+				senderUserId,
+				idempotencyKey,
+				normalizedRequest,
+				HttpStatus.CREATED.value(),
+				TransactionResponse.class,
+				() -> executeP2PTransfer(senderUserId, normalizedRequest)
+		);
+	}
+
+	private TransactionResponse executeP2PTransfer(Long senderUserId, TransferRequest request) {
+		return transactionTemplate.execute(status -> {
+			userFacade.ensureUserActive(senderUserId);
+			Long receiverUserId = userFacade.getActiveUserIdByEmail(request.receiverEmail());
+
+			if (senderUserId.equals(receiverUserId)) {
+				throw new IllegalArgumentException("Cannot transfer funds to your own account");
+			}
+
+			// Single DB round-trip: locks both wallets in ascending ID order, validates status/balance, debits & credits
+			var balances = walletFacade.executeAtomicTransfer(
+					senderUserId, receiverUserId, request.currency(), request.amount()
+			);
+
+			String referenceId = "TXN_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16).toUpperCase();
+			Transaction txn = Transaction.builder()
+					.referenceId(referenceId)
+					.type(TransactionType.P2P_TRANSFER)
+					.sourceWalletId(balances.senderWalletId())
+					.destinationWalletId(balances.receiverWalletId())
+					.amount(request.amount())
+					.currency(request.currency())
+					.status(TransactionStatus.SUCCESS)
+					.build();
+
+			Transaction savedTxn = transactionRepository.save(txn);
+
+			ledgerFacade.recordDoubleEntry(
+					savedTxn.getId(),
+					balances.senderWalletId(),
+					balances.senderBalanceAfter(),
+					balances.receiverWalletId(),
+					balances.receiverBalanceAfter(),
+					request.amount(),
+					request.currency()
+			);
+
+			return TransactionResponse.from(savedTxn);
+		});
+	}
+
+	@Transactional(readOnly = true)
+	public Page<TransactionResponse> getTransactionHistory(
+			Long userId,
+			TransactionStatus status,
+			Instant from,
+			Instant to,
+			Pageable pageable
+	) {
+		List<Long> walletIds = walletFacade.getWalletIdsByUserId(userId);
+		if (walletIds.isEmpty()) {
+			return Page.empty(pageable);
+		}
+		return transactionRepository.findHistoryForWallets(walletIds, status, from, to, pageable)
+				.map(TransactionResponse::from);
+	}
+}

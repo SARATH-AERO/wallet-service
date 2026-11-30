@@ -104,17 +104,16 @@ class AddMoneyServiceTest {
 
 		when(transactionRepository.findByExternalGatewayRefForUpdate("GW_REF_999"))
 				.thenReturn(Optional.of(pendingTxn));
-		when(walletFacade.debit(1L, new BigDecimal("500.0000")))
-				.thenReturn(new BigDecimal("999999999499.0000"));
-		when(walletFacade.credit(10L, new BigDecimal("500.0000")))
-				.thenReturn(new BigDecimal("500.0000"));
+		when(walletFacade.executeAtomicWalletTransferByIds(1L, 10L, new BigDecimal("500.0000")))
+				.thenReturn(new WalletFacade.WalletPairBalanceResult(
+						new BigDecimal("999999999499.0000"),
+						new BigDecimal("500.0000")
+				));
 
 		addMoneyService.handleGatewayCallback(new GatewayWebhookRequest("GW_REF_999", "SUCCESS", null));
 
 		assertEquals(TransactionStatus.SUCCESS, pendingTxn.getStatus());
-		verify(walletFacade).lockWalletsInOrder(1L, 10L);
-		verify(walletFacade).debit(1L, new BigDecimal("500.0000"));
-		verify(walletFacade).credit(10L, new BigDecimal("500.0000"));
+		verify(walletFacade).executeAtomicWalletTransferByIds(1L, 10L, new BigDecimal("500.0000"));
 		verify(ledgerFacade).recordDoubleEntry(
 				100L,
 				1L, new BigDecimal("999999999499.0000"),

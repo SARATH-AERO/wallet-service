@@ -4,11 +4,13 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingRequestHeaderException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.security.access.AccessDeniedException;
@@ -167,5 +169,43 @@ public class GlobalExceptionHandler {
 			HttpServletRequest request
 	) {
 		return buildResponse(HttpStatus.UNPROCESSABLE_ENTITY, "Unprocessable Entity", ex.getMessage(), request);
+	}
+
+	// 422 - Same Idempotency-Key reused with a different request payload
+	@ExceptionHandler(IdempotencyConflictException.class)
+	public ResponseEntity<ApiErrorResponse> handleIdempotencyConflict(
+			IdempotencyConflictException ex,
+			HttpServletRequest request
+	) {
+		return buildResponse(HttpStatus.UNPROCESSABLE_ENTITY, "Unprocessable Entity", ex.getMessage(), request);
+	}
+
+	// 409 - Duplicate request currently in flight
+	@ExceptionHandler(IdempotencyInProgressException.class)
+	public ResponseEntity<ApiErrorResponse> handleIdempotencyInProgress(
+			IdempotencyInProgressException ex,
+			HttpServletRequest request
+	) {
+		return buildResponse(HttpStatus.CONFLICT, "Conflict", ex.getMessage(), request);
+	}
+
+	// 400 - Missing required request header (e.g., Idempotency-Key)
+	@ExceptionHandler( MissingRequestHeaderException.class)
+	public ResponseEntity<ApiErrorResponse> handleMissingHeader(
+			MissingRequestHeaderException ex,
+			HttpServletRequest request
+	) {
+		String message = "Missing required header: " + ex.getHeaderName();
+		return buildResponse(HttpStatus.BAD_REQUEST, "Bad Request", message, request);
+	}
+
+	// 409 - Database pessimistic lock timeout under high contention
+	@ExceptionHandler(PessimisticLockingFailureException.class)
+	public ResponseEntity<ApiErrorResponse> handlePessimisticLockFailure(
+			PessimisticLockingFailureException ex,
+			HttpServletRequest request
+	) {
+		String message = "Resource is temporarily busy due to concurrent activity. Please retry.";
+		return buildResponse(HttpStatus.CONFLICT, "Conflict", message, request);
 	}
 }

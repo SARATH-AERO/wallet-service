@@ -35,4 +35,19 @@ interface WalletRepository extends JpaRepository<Wallet, Long> {
 	@QueryHints({@QueryHint(name = "jakarta.persistence.lock.timeout", value = "3000")})
 	@Query("SELECT w FROM Wallet w WHERE w.id = :id")
 	Optional<Wallet> findByIdForUpdate(@Param("id") Long id);
+
+
+	@Lock(LockModeType.PESSIMISTIC_WRITE)
+	@QueryHints({@QueryHint(name = "jakarta.persistence.lock.timeout", value = "3000")})
+	@Query("""
+    SELECT w FROM Wallet w
+    WHERE w.userId IN :userIds
+      AND w.currency = :currency
+    ORDER BY w.id ASC
+""")
+	List<Wallet> findAllByUserIdsAndCurrencyForUpdate(
+			@Param("userIds") List<Long> userIds,
+			@Param("currency") String currency
+	);
+
 }

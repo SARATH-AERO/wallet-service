@@ -46,7 +46,7 @@ public class LedgerService implements LedgerFacade {
 				.transactionId(transactionId)
 				.walletId(debitWalletId)
 				.entryType(EntryType.DEBIT)
-				.amount(scaledDebitBalance)
+				.amount(scaledAmount)
 				.balanceAfter(debitBalanceAfter.setScale(4, RoundingMode.HALF_EVEN))
 				.currency(normalizedCurrency)
 				.build();
@@ -55,7 +55,7 @@ public class LedgerService implements LedgerFacade {
 				.transactionId(transactionId)
 				.walletId(creditWalletId)
 				.entryType(EntryType.CREDIT)
-				.amount(scaledCreditBalance)
+				.amount(scaledAmount)
 				.balanceAfter(creditBalanceAfter.setScale(4, RoundingMode.HALF_EVEN))
 				.currency(normalizedCurrency)
 				.build();

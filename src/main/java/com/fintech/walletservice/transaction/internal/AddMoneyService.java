@@ -121,18 +121,17 @@ public class AddMoneyService {
 			Long escrowWalletId = txn.getSourceWalletId();
 			Long userWalletId = txn.getDestinationWalletId();
 
-			// Lock both wallets in ascending ID order to prevent deadlocks
-			walletFacade.lockWalletsInOrder(escrowWalletId, userWalletId);
-
-			BigDecimal escrowBalanceAfter = walletFacade.debit(escrowWalletId, txn.getAmount());
-			BigDecimal userBalanceAfter = walletFacade.credit(userWalletId, txn.getAmount());
+			// Single DB round-trip: locks both wallets in ascending ID order, debits escrow, credits user
+			var balances = walletFacade.executeAtomicWalletTransferByIds(
+					escrowWalletId, userWalletId, txn.getAmount()
+			);
 
 			ledgerFacade.recordDoubleEntry(
 					txn.getId(),
 					escrowWalletId,
-					escrowBalanceAfter,
+					balances.sourceBalanceAfter(),
 					userWalletId,
-					userBalanceAfter,
+					balances.destinationBalanceAfter(),
 					txn.getAmount(),
 					txn.getCurrency()
 			);

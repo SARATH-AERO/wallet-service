@@ -59,56 +59,108 @@ public class WalletService implements WalletFacade {
 	}
 
 	@Override
+	@Transactional(readOnly = true)
+	public boolean isWalletOwnedByUser(Long walletId, Long userId) {
+		return walletRepository.existsByIdAndUserId(walletId, userId);
+	}
+
+	@Override
+	@Transactional(readOnly = true)
+	public Long getActiveWalletIdByUserAndCurrency(Long userId, String currency) {
+		Wallet wallet = walletRepository.findByUserIdAndCurrency(userId, currency.toUpperCase().trim())
+				.orElseThrow(() -> new ResourceNotFoundException("Wallet not found for currency: " + currency));
+		ensureWalletActive(wallet);
+		return wallet.getId();
+	}
+
+	@Override
+	@Transactional(readOnly = true)
+	public List<Long> getWalletIdsByUserId(Long userId) {
+		return walletRepository.findAllByUserId(userId).stream()
+				.map(Wallet::getId)
+				.toList();
+	}
+
+	@Override
 	@Transactional(propagation = Propagation.MANDATORY)
-	public void lockWalletsInOrder(Long firstWalletId, Long secondWalletId) {
-		if (firstWalletId.equals(secondWalletId)) {
-			throw new IllegalArgumentException("Cannot lock the same wallet twice");
+	public TransferBalanceResult executeAtomicTransfer(
+			Long senderUserId,
+			Long receiverUserId,
+			String currency,
+			BigDecimal amount
+	) {
+		BigDecimal scaledAmount = validateAndScaleAmount(amount);
+		String normalizedCurrency = currency.toUpperCase().trim();
+
+		// 1. Single SELECT ... FOR UPDATE query in ascending ID order
+		List<Wallet> wallets = walletRepository.findAllByUserIdsAndCurrencyForUpdate(
+				List.of(senderUserId, receiverUserId), normalizedCurrency
+		);
+
+		Wallet senderWallet = wallets.stream()
+				.filter(w -> w.getUserId().equals(senderUserId))
+				.findFirst()
+				.orElseThrow(() -> new ResourceNotFoundException("Sender wallet not found for currency: " + normalizedCurrency));
+
+		Wallet receiverWallet = wallets.stream()
+				.filter(w -> w.getUserId().equals(receiverUserId))
+				.findFirst()
+				.orElseThrow(() -> new ResourceNotFoundException("Receiver wallet not found for currency: " + normalizedCurrency));
+
+		// 2. Domain methods validate status (WalletNotActiveException) & available balance
+		senderWallet.debit(scaledAmount);
+		receiverWallet.credit(scaledAmount);
+
+		return new TransferBalanceResult(
+				senderWallet.getId(),
+				senderWallet.getBalance(),
+				receiverWallet.getId(),
+				receiverWallet.getBalance()
+		);
+	}
+
+	@Override
+	@Transactional(propagation = Propagation.MANDATORY)
+	public WalletPairBalanceResult executeAtomicWalletTransferByIds(
+			Long sourceWalletId,
+			Long destinationWalletId,
+			BigDecimal amount
+	) {
+		if (sourceWalletId.equals(destinationWalletId)) {
+			throw new IllegalArgumentException("Source and destination wallets must be distinct");
 		}
 
-		List<Long> sortedIds = Stream.of(firstWalletId, secondWalletId)
+		BigDecimal scaledAmount = validateAndScaleAmount(amount);
+		List<Long> sortedIds = Stream.of(sourceWalletId, destinationWalletId)
 				.sorted()
 				.toList();
 
-		List<Wallet> lockedWallets = walletRepository.findAllByIdInForUpdate(sortedIds);
-		if (lockedWallets.size() != 2) {
-			throw new ResourceNotFoundException("One or both wallets do not exist");
-		}
-	}
+		// 1. Single SELECT ... FOR UPDATE query in ascending ID order
+		List<Wallet> wallets = walletRepository.findAllByIdInForUpdate(sortedIds);
 
-	@Override
-	@Transactional(propagation = Propagation.MANDATORY)
-	public BigDecimal debit(Long walletId, BigDecimal amount) {
-		BigDecimal scaledAmount = validateAndScaleAmount(amount);
+		Wallet sourceWallet = wallets.stream()
+				.filter(w -> w.getId().equals(sourceWalletId))
+				.findFirst()
+				.orElseThrow(() -> new ResourceNotFoundException("Source wallet not found: " + sourceWalletId));
 
-		Wallet wallet = walletRepository.findByIdForUpdate(walletId)
-				.orElseThrow(() -> new ResourceNotFoundException("Wallet not found: " + walletId));
+		Wallet destinationWallet = wallets.stream()
+				.filter(w -> w.getId().equals(destinationWalletId))
+				.findFirst()
+				.orElseThrow(() -> new ResourceNotFoundException("Destination wallet not found: " + destinationWalletId));
 
-		wallet.debit(scaledAmount);
-		return wallet.getBalance(); // No explicit walletRepository.save(wallet) needed — JPA dirty checking flushes it!
-	}
+		// 2. Debit & credit in-memory (flushed automatically at transaction commit)
+		sourceWallet.debit(scaledAmount);
+		destinationWallet.credit(scaledAmount);
 
-	@Override
-	@Transactional(propagation = Propagation.MANDATORY)
-	public BigDecimal credit(Long walletId, BigDecimal amount) {
-		BigDecimal scaledAmount = validateAndScaleAmount(amount);
-
-		Wallet wallet = walletRepository.findByIdForUpdate(walletId)
-				.orElseThrow(() -> new ResourceNotFoundException("Wallet not found: " + walletId));
-
-		wallet.credit(scaledAmount);
-		return wallet.getBalance();
-	}
-
-
-	private void validatePositiveAmount(BigDecimal amount) {
-		if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
-			throw new IllegalArgumentException("Amount must be greater than zero");
-		}
+		return new WalletPairBalanceResult(
+				sourceWallet.getBalance(),
+				destinationWallet.getBalance()
+		);
 	}
 
 	private void ensureWalletActive(Wallet wallet) {
 		if (wallet.getStatus() != WalletStatus.ACTIVE) {
-			throw new IllegalStateException("Wallet " + wallet.getId() + " is not ACTIVE (current: " + wallet.getStatus() + ")");
+			throw new WalletNotActiveException("Wallet " + wallet.getId() + " is not ACTIVE (current: " + wallet.getStatus() + ")");
 		}
 	}
 
@@ -133,20 +185,4 @@ public class WalletService implements WalletFacade {
 	private BigDecimal validateAndScaleAmount(BigDecimal amount) {
 		return MoneyUtils.requirePositiveScale4(amount, "Amount");
 	}
-
-	@Override
-	@Transactional(readOnly = true)
-	public boolean isWalletOwnedByUser(Long walletId, Long userId) {
-		return walletRepository.existsByIdAndUserId(walletId, userId);
-	}
-
-	@Override
-	@Transactional(readOnly = true)
-	public Long getActiveWalletIdByUserAndCurrency(Long userId, String currency) {
-		Wallet wallet = walletRepository.findByUserIdAndCurrency(userId, currency.toUpperCase().trim())
-				.orElseThrow(() -> new ResourceNotFoundException("Wallet not found for currency: " + currency));
-		ensureWalletActive(wallet);
-		return wallet.getId();
-	}
-
 }
