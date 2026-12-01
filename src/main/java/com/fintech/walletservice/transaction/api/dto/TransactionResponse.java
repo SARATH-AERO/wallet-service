@@ -12,6 +12,7 @@ public record TransactionResponse(
 		TransactionType type,
 		TransactionStatus status,
 		String externalGatewayRef,
+		String maskedBankAccountRef,
 		BigDecimal amount,
 		String currency,
 		String failureReason,
@@ -24,11 +25,22 @@ public record TransactionResponse(
 				txn.getType(),
 				txn.getStatus(),
 				txn.getExternalGatewayRef(),
+				maskAccountRef(txn.getBankAccountRef()),
 				txn.getAmount(),
 				txn.getCurrency(),
 				txn.getFailureReason(),
 				txn.getCreatedAt(),
 				txn.getUpdatedAt()
 		);
+	}
+
+	private static String maskAccountRef(String ref) {
+		if (ref == null || ref.isBlank()) {
+			return null;
+		}
+		if (ref.length() <= 4) {
+			return "****";
+		}
+		return "*".repeat(ref.length() - 4) + ref.substring(ref.length() - 4);
 	}
 }

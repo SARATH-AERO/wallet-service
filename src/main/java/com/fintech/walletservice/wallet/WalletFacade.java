@@ -39,4 +39,16 @@ public interface WalletFacade {
 			BigDecimal sourceBalanceAfter,
 			BigDecimal destinationBalanceAfter
 	) {}
+
+	void reserveFunds(Long walletId, BigDecimal amount);
+
+	BigDecimal settleReservedFunds(Long walletId, BigDecimal amount);
+
+	void releaseReservedFunds(Long walletId, BigDecimal amount);
+
+	WalletPairBalanceResult settleReservedWithdrawal(
+			Long userWalletId,
+			Long escrowWalletId,
+			BigDecimal amount
+	);
 }

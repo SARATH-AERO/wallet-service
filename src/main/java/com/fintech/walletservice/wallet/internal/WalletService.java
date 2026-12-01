@@ -185,4 +185,66 @@ public class WalletService implements WalletFacade {
 	private BigDecimal validateAndScaleAmount(BigDecimal amount) {
 		return MoneyUtils.requirePositiveScale4(amount, "Amount");
 	}
+
+	@Override
+	@Transactional(propagation = Propagation.MANDATORY)
+	public void reserveFunds(Long walletId, BigDecimal amount) {
+		BigDecimal scaledAmount = validateAndScaleAmount(amount);
+		Wallet wallet = walletRepository.findByIdForUpdate(walletId)
+				.orElseThrow(() -> new ResourceNotFoundException("Wallet not found: " + walletId));
+		wallet.reserveFunds(scaledAmount);
+	}
+
+	@Override
+	@Transactional(propagation = Propagation.MANDATORY)
+	public BigDecimal settleReservedFunds(Long walletId, BigDecimal amount) {
+		BigDecimal scaledAmount = validateAndScaleAmount(amount);
+		Wallet wallet = walletRepository.findByIdForUpdate(walletId)
+				.orElseThrow(() -> new ResourceNotFoundException("Wallet not found: " + walletId));
+		return wallet.settleReservedFunds(scaledAmount);
+	}
+
+	@Override
+	@Transactional(propagation = Propagation.MANDATORY)
+	public void releaseReservedFunds(Long walletId, BigDecimal amount) {
+		BigDecimal scaledAmount = validateAndScaleAmount(amount);
+		Wallet wallet = walletRepository.findByIdForUpdate(walletId)
+				.orElseThrow(() -> new ResourceNotFoundException("Wallet not found: " + walletId));
+		wallet.releaseReservedFunds(scaledAmount);
+	}
+
+	@Override
+	@Transactional(propagation = Propagation.MANDATORY)
+	public WalletPairBalanceResult settleReservedWithdrawal(
+			Long userWalletId,
+			Long escrowWalletId,
+			BigDecimal amount
+	) {
+		if (userWalletId.equals(escrowWalletId)) {
+			throw new IllegalArgumentException("User and escrow wallets must be distinct");
+		}
+
+		BigDecimal scaledAmount = validateAndScaleAmount(amount);
+		List<Long> sortedIds = Stream.of(userWalletId, escrowWalletId)
+				.sorted()
+				.toList();
+
+		// Single SELECT ... FOR UPDATE in ascending ID order to prevent deadlocks
+		List<Wallet> wallets = walletRepository.findAllByIdInForUpdate(sortedIds);
+
+		Wallet userWallet = wallets.stream()
+				.filter(w -> w.getId().equals(userWalletId))
+				.findFirst()
+				.orElseThrow(() -> new ResourceNotFoundException("User wallet not found: " + userWalletId));
+
+		Wallet escrowWallet = wallets.stream()
+				.filter(w -> w.getId().equals(escrowWalletId))
+				.findFirst()
+				.orElseThrow(() -> new ResourceNotFoundException("Escrow wallet not found: " + escrowWalletId));
+
+		BigDecimal userBalanceAfter = userWallet.settleReservedFunds(scaledAmount);
+		escrowWallet.credit(scaledAmount);
+
+		return new WalletPairBalanceResult(userBalanceAfter, escrowWallet.getBalance());
+	}
 }

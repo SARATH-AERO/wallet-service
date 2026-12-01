@@ -37,4 +37,9 @@ interface TransactionRepository extends JpaRepository<Transaction, Long> {
 			@Param("to") Instant to,
 			Pageable pageable
 	);
+
+	@Lock(LockModeType.PESSIMISTIC_WRITE)
+	@QueryHints({@QueryHint(name = "jakarta.persistence.lock.timeout", value = "3000")})
+	@Query("SELECT t FROM Transaction t WHERE t.id = :id")
+	Optional<Transaction> findByIdForUpdate(@Param("id") Long id);
 }

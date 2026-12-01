@@ -208,4 +208,13 @@ public class GlobalExceptionHandler {
 		String message = "Resource is temporarily busy due to concurrent activity. Please retry.";
 		return buildResponse(HttpStatus.CONFLICT, "Conflict", message, request);
 	}
+
+	// 503 - Transient state (e.g., webhook arrived before Step C committed)
+	@ExceptionHandler(TransactionNotReadyException.class)
+	public ResponseEntity<ApiErrorResponse> handleTransactionNotReady(
+			TransactionNotReadyException ex,
+			HttpServletRequest request
+	) {
+		return buildResponse(HttpStatus.SERVICE_UNAVAILABLE, "Service Unavailable", ex.getMessage(), request);
+	}
 }

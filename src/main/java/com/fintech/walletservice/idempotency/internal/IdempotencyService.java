@@ -117,11 +117,6 @@ public class IdempotencyService implements IdempotencyFacade {
 
 		if (existing.getStatus() == IdempotencyStatus.COMPLETED) {
 			T cachedBody = deserialize(existing.getResponseBody(), responseType);
-			return new IdempotencyResult<>(existing.getResponseCode(), cachedBody);
-		}
-
-		if (existing.getStatus() == IdempotencyStatus.COMPLETED) {
-			T cachedBody = deserialize(existing.getResponseBody(), responseType);
 			int statusCode = (existing.getResponseCode() != null)
 					? existing.getResponseCode()
 					: HttpStatus.OK.value();
@@ -145,7 +140,7 @@ public class IdempotencyService implements IdempotencyFacade {
 			}
 			throw new IdempotencyInProgressException("A request with this Idempotency-Key is currently being processed");
 		}
-
+		// if all condition check failed means status = failed.
 		throw new IdempotencyConflictException("Previous request with this Idempotency-Key failed; generate a new key to retry");
 	}
 

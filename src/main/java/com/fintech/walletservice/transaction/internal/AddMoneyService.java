@@ -1,14 +1,18 @@
 package com.fintech.walletservice.transaction.internal;
 
 import com.fintech.walletservice.common.exception.ResourceNotFoundException;
+import com.fintech.walletservice.common.exception.TransactionNotReadyException;
 import com.fintech.walletservice.common.util.MoneyUtils;
 import com.fintech.walletservice.ledger.LedgerFacade;
 import com.fintech.walletservice.transaction.api.dto.AddMoneyRequest;
 import com.fintech.walletservice.transaction.api.dto.GatewayWebhookRequest;
 import com.fintech.walletservice.transaction.api.dto.TransactionResponse;
 import com.fintech.walletservice.wallet.WalletFacade;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -20,8 +24,6 @@ import java.util.UUID;
 @Service
 public class AddMoneyService {
 
-	public static final Long SYSTEM_ESCROW_WALLET_ID = 1L;
-
 	private final TransactionRepository transactionRepository;
 	private final WalletFacade walletFacade;
 	private final LedgerFacade ledgerFacade;
@@ -29,6 +31,8 @@ public class AddMoneyService {
 	private final TransactionTemplate transactionTemplate;
 	public static final  Long        SYSTEM_ESCROW_USER_ID = 1L;
 	private static final Set<String> SUPPORTED_CURRENCIES  = Set.of("INR");
+
+	private static final Logger log = LoggerFactory.getLogger(AddMoneyService.class);
 
 	public AddMoneyService(
 			TransactionRepository transactionRepository,
@@ -83,15 +87,25 @@ public class AddMoneyService {
 		SimulatedPaymentGatewayClient.GatewayInitResult gatewayResult;
 		try {
 			gatewayResult = gatewayClient.initiateCharge(referenceId, scaledAmount, currency);
-		} catch (Exception ex) {
-			gatewayResult = new SimulatedPaymentGatewayClient.GatewayInitResult(false, null, ex.getMessage());
+		} catch (GatewayTimeoutException ex) {
+			log.warn("Gateway timeout during add-money initiation for referenceId={}. "
+					+ "Leaving transaction INITIATED for reconciliation.", referenceId, ex);
+			return TransactionResponse.from(initiatedTxn);
+		} catch (RuntimeException ex) {
+			log.error("Unexpected error calling gateway for referenceId={}. "
+					+ "Leaving transaction INITIATED for reconciliation.", referenceId, ex);
+			return TransactionResponse.from(initiatedTxn);
 		}
 
-		// Step C: Update transaction status in a second short DB transaction
+		// Step C: Lock row and update transaction status in a second short DB transaction
 		SimulatedPaymentGatewayClient.GatewayInitResult finalResult = gatewayResult;
 		Transaction updatedTxn = transactionTemplate.execute(status -> {
-			Transaction txn = transactionRepository.findById(initiatedTxn.getId())
+			Transaction txn = transactionRepository.findByIdForUpdate(initiatedTxn.getId())
 					.orElseThrow(() -> new IllegalStateException("Transaction not found: " + initiatedTxn.getId()));
+
+			if (txn.getStatus() != TransactionStatus.INITIATED) {
+				return txn;
+			}
 
 			if (finalResult.accepted()) {
 				txn.markPending(finalResult.externalGatewayRef());
@@ -110,8 +124,19 @@ public class AddMoneyService {
 	@Transactional
 	public void handleGatewayCallback(GatewayWebhookRequest request) {
 		Transaction txn = transactionRepository.findByExternalGatewayRefForUpdate(request.externalGatewayRef())
-				.orElseThrow(() -> new ResourceNotFoundException("Transaction not found for gateway ref: " + request.externalGatewayRef()));
+				.orElseThrow(() -> new ResourceNotFoundException(
+						"Transaction not found for gateway ref: " + request.externalGatewayRef()
+				));
+		processGatewayCallback(txn, request);
+	}
 
+	@Transactional(propagation = Propagation.MANDATORY)
+	void processGatewayCallback(Transaction txn, GatewayWebhookRequest request) {
+		if (txn.getStatus() == TransactionStatus.INITIATED) {
+			throw new TransactionNotReadyException(
+					"Transaction " + txn.getReferenceId() + " is still initializing; retry webhook"
+			);
+		}
 		// Idempotency guard: already finalized (SUCCESS / FAILED / REVERSED) -> safe no-op
 		if (txn.getStatus() != TransactionStatus.PENDING) {
 			return;
@@ -121,7 +146,6 @@ public class AddMoneyService {
 			Long escrowWalletId = txn.getSourceWalletId();
 			Long userWalletId = txn.getDestinationWalletId();
 
-			// Single DB round-trip: locks both wallets in ascending ID order, debits escrow, credits user
 			var balances = walletFacade.executeAtomicWalletTransferByIds(
 					escrowWalletId, userWalletId, txn.getAmount()
 			);

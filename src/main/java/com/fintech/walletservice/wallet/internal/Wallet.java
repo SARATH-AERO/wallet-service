@@ -99,5 +99,38 @@ public class Wallet {
 		}
 	}
 
+	public void reserveFunds(BigDecimal scaledAmount) {
+		ensureActive();
+		if (getAvailableBalance().compareTo(scaledAmount) < 0) {
+			throw new InsufficientBalanceException("Insufficient available balance in wallet: " + this.id);
+		}
+		this.blockedAmount = this.blockedAmount.add(scaledAmount);
+	}
+
+	public BigDecimal settleReservedFunds(BigDecimal scaledAmount) {
+		if (this.blockedAmount.compareTo(scaledAmount) < 0) {
+			throw new IllegalStateException(
+					"Cannot settle " + scaledAmount + " from wallet " + this.id + " with blockedAmount " + this.blockedAmount
+			);
+		}
+		if (this.balance.compareTo(scaledAmount) < 0) {
+			throw new IllegalStateException(
+					"Cannot settle " + scaledAmount + " from wallet " + this.id + " with balance " + this.balance
+			);
+		}
+		this.blockedAmount = this.blockedAmount.subtract(scaledAmount);
+		this.balance = this.balance.subtract(scaledAmount);
+		return this.balance;
+	}
+
+	public void releaseReservedFunds(BigDecimal scaledAmount) {
+		if (this.blockedAmount.compareTo(scaledAmount) < 0) {
+			throw new IllegalStateException(
+					"Cannot release " + scaledAmount + " from wallet " + this.id + " with blockedAmount " + this.blockedAmount
+			);
+		}
+		this.blockedAmount = this.blockedAmount.subtract(scaledAmount);
+	}
+
 
 }

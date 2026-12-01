@@ -1,7 +1,7 @@
 package com.fintech.walletservice.transaction.api;
 
 import com.fintech.walletservice.transaction.api.dto.GatewayWebhookRequest;
-import com.fintech.walletservice.transaction.internal.AddMoneyService;
+import com.fintech.walletservice.transaction.internal.GatewayWebhookService;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
@@ -15,14 +15,14 @@ import java.security.MessageDigest;
 @RequestMapping("/api/v1/webhooks")
 public class GatewayWebhookController {
 
-	private final AddMoneyService addMoneyService;
+	private final GatewayWebhookService gatewayWebhookService;
 	private final byte[] expectedSecretBytes;
 
 	public GatewayWebhookController(
-			AddMoneyService addMoneyService,
+			GatewayWebhookService gatewayWebhookService,
 			@Value("${app.webhook.secret}") String webhookSecret
 	) {
-		this.addMoneyService = addMoneyService;
+		this.gatewayWebhookService = gatewayWebhookService;
 		this.expectedSecretBytes = webhookSecret.getBytes(StandardCharsets.UTF_8);
 	}
 
@@ -38,7 +38,7 @@ public class GatewayWebhookController {
 			return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
 		}
 
-		addMoneyService.handleGatewayCallback(request);
+		gatewayWebhookService.handleWebhook(request);
 		return ResponseEntity.ok().build();
 	}
 }

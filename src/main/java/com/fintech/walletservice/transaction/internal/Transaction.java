@@ -56,6 +56,9 @@ public class Transaction {
 	@Column(name = "failure_reason", columnDefinition = "TEXT")
 	private String failureReason;
 
+	@Column(name = "bank_account_ref", updatable = false, length = 100)
+	private String bankAccountRef;
+
 	@CreationTimestamp
 	@Column(name = "created_at", nullable = false, updatable = false, columnDefinition = "TIMESTAMP(6)")
 	private Instant createdAt;

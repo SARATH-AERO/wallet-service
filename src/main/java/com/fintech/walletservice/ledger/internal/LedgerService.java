@@ -38,8 +38,6 @@ public class LedgerService implements LedgerFacade {
 		}
 
 		BigDecimal scaledAmount = MoneyUtils.requirePositiveScale4(amount, "Ledger amount");
-		BigDecimal scaledDebitBalance = MoneyUtils.requireScale4(debitBalanceAfter, "Debit balanceAfter");
-		BigDecimal scaledCreditBalance = MoneyUtils.requireScale4(creditBalanceAfter, "Credit balanceAfter");
 		String normalizedCurrency = currency.toUpperCase().trim();
 
 		LedgerEntry debitEntry = LedgerEntry.builder()

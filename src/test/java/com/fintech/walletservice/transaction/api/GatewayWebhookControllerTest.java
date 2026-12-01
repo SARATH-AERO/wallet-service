@@ -2,7 +2,7 @@ package com.fintech.walletservice.transaction.api;
 
 import com.fintech.walletservice.common.security.JwtProperties;
 import com.fintech.walletservice.common.security.SecurityConfig;
-import com.fintech.walletservice.transaction.internal.AddMoneyService;
+import com.fintech.walletservice.transaction.internal.GatewayWebhookService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -34,7 +34,7 @@ class GatewayWebhookControllerTest {
 	private MockMvc mockMvc;
 
 	@MockitoBean
-	private AddMoneyService addMoneyService;
+	private GatewayWebhookService gatewayWebhookService;
 
 	@Test
 	void handleWebhook_InvalidSecret_Returns401() throws Exception {
@@ -46,7 +46,7 @@ class GatewayWebhookControllerTest {
 								"""))
 				.andExpect(status().isUnauthorized());
 
-		verifyNoInteractions(addMoneyService);
+		verifyNoInteractions(gatewayWebhookService);
 	}
 
 	@Test
@@ -59,6 +59,6 @@ class GatewayWebhookControllerTest {
 								"""))
 				.andExpect(status().isOk());
 
-		verify(addMoneyService).handleGatewayCallback(any());
+		verify(gatewayWebhookService).handleWebhook(any());
 	}
 }

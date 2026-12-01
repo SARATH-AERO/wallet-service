@@ -75,7 +75,7 @@ class AddMoneyServiceTest {
 				.build();
 
 		when(transactionRepository.save(any(Transaction.class))).thenReturn(savedInitiated);
-		when(transactionRepository.findById(100L)).thenReturn(Optional.of(savedInitiated));
+		when(transactionRepository.findByIdForUpdate(100L)).thenReturn(Optional.of(savedInitiated));
 		when(gatewayClient.initiateCharge(anyString(), eq(new BigDecimal("500.0000")), eq("INR")))
 				.thenReturn(new SimulatedPaymentGatewayClient.GatewayInitResult(true, "GW_REF_999", null));
 
