@@ -186,7 +186,12 @@ public class WithdrawalService {
 					"Transaction " + txn.getReferenceId() + " is still initializing; retry webhook"
 			);
 		}
-		// Idempotency guard (FR-22): only PENDING withdrawals can settle or release
+		/**
+		 * Idempotency guard (FR-22): only PENDING withdrawals can settle or release
+		 * 		 Since we already ruled out `INITIATED` in the first check, reaching this line with `status != PENDING` means the transaction is already in a **final/terminal state** (`SUCCESS`, `FAILED`, or `REVERSED`).
+		 * 		Idempotency: Ensuring that receiving the exact same webhook event multiple times produces the same final state as receiving it once—without processing the money twice.
+ 		 */
+
 		if (txn.getStatus() != TransactionStatus.PENDING) {
 			return;
 		}

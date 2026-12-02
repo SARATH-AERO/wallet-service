@@ -123,6 +123,7 @@ public class TransferService {
 	@Transactional(readOnly = true)
 	public Page<TransactionResponse> getTransactionHistory(
 			Long userId,
+			TransactionType type,
 			TransactionStatus status,
 			Instant from,
 			Instant to,
@@ -132,7 +133,7 @@ public class TransferService {
 		if (walletIds.isEmpty()) {
 			return Page.empty(pageable);
 		}
-		return transactionRepository.findHistoryForWallets(walletIds, status, from, to, pageable)
+		return transactionRepository.findHistoryForWallets(walletIds, type, status, from, to, pageable)
 				.map(TransactionResponse::from);
 	}
 }

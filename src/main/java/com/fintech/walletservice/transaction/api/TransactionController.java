@@ -9,6 +9,7 @@ import com.fintech.walletservice.transaction.api.dto.TransactionResponse;
 import com.fintech.walletservice.transaction.api.dto.WithdrawalRequest;
 import com.fintech.walletservice.transaction.internal.AddMoneyService;
 import com.fintech.walletservice.transaction.internal.TransactionStatus;
+import com.fintech.walletservice.transaction.internal.TransactionType;
 import com.fintech.walletservice.transaction.internal.TransferService;
 import com.fintech.walletservice.transaction.internal.WithdrawalService;
 import jakarta.validation.Valid;
@@ -72,15 +73,16 @@ public class TransactionController {
 	}
 
 	@GetMapping
-	public ResponseEntity< Page<TransactionResponse> > getTransactionHistory(
+	public ResponseEntity<Page<TransactionResponse>> getTransactionHistory(
 			@AuthenticationPrincipal Jwt jwt,
+			@RequestParam(required = false) TransactionType type,
 			@RequestParam(required = false) TransactionStatus status,
 			@RequestParam(required = false) Instant from,
 			@RequestParam(required = false) Instant to,
 			@PageableDefault(size = 20, sort = "createdAt", direction = Sort.Direction.DESC) Pageable pageable
 	) {
-		Long userId = Long.valueOf( Objects.requireNonNull( jwt.getSubject( ) ) );
-		return ResponseEntity.ok(transferService.getTransactionHistory(userId, status, from, to, pageable));
+		Long userId = Long.valueOf(Objects.requireNonNull(jwt.getSubject()));
+		return ResponseEntity.ok(transferService.getTransactionHistory(userId, type, status, from, to, pageable));
 	}
 
 	@PostMapping("/withdrawals")

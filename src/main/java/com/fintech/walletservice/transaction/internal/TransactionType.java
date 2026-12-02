@@ -4,5 +4,7 @@ public enum TransactionType {
 	P2P_TRANSFER,
 	ADD_MONEY,
 	WITHDRAWAL,
-	REFUND
+	MERCHANT_PAYMENT,
+	REFUND,
+	REVERSAL
 }

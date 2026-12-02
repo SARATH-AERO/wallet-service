@@ -15,6 +15,7 @@ import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HexFormat;
+import java.util.UUID;
 import java.util.function.Supplier;
 
 @Service
@@ -24,7 +25,7 @@ public class IdempotencyService implements IdempotencyFacade {
 	private static final Duration IN_PROGRESS_TIMEOUT = Duration.ofSeconds(30);
 
 	private final IdempotencyRepository idempotencyRepository;
-	private final ObjectMapper          objectMapper;
+	private final ObjectMapper objectMapper;
 	private final TransactionTemplate requiresNewTx;
 
 	public IdempotencyService(
@@ -54,47 +55,50 @@ public class IdempotencyService implements IdempotencyFacade {
 
 		String requestHash = sha256(serialize(requestPayload));
 		IdempotencyKeyId keyId = new IdempotencyKeyId(userId, trimmedKey);
+		String claimToken = UUID.randomUUID().toString();
 
-		// 1. Try to claim the key in an isolated REQUIRES_NEW transaction
-		boolean claimed = tryClaimKey(keyId, requestHash);
+		// 1. Try to claim the key with our unique fencing token
+		boolean claimed = tryClaimKey(keyId, requestHash, claimToken);
 		if (!claimed) {
-			IdempotencyResult<T> existingResult = handleExistingKey(keyId, requestHash, responseType);
+			IdempotencyResult<T> existingResult = handleExistingKey(keyId, requestHash, claimToken, responseType);
 			if (existingResult != null) {
 				return existingResult;
 			}
-			// If null, we atomically reclaimed a stale IN_PROGRESS key -> fall through and execute action!
+			// Reclaimed stale IN_PROGRESS key using our claimToken -> execute action
 		}
 
-		// 2. Execute the business action
+		// 2. Execute business action and finalize only if we still own the lease
 		try {
 			T result = action.get();
 			String responseJson = serialize(result);
 
-			requiresNewTx.executeWithoutResult(status -> {
-				IdempotencyKey key = idempotencyRepository.findById(keyId)
-						.orElseThrow(() -> new IllegalStateException("Idempotency key disappeared: " + trimmedKey));
-				key.markCompleted(successHttpStatus, responseJson);
-				idempotencyRepository.save(key);
-			});
+			Integer updated = requiresNewTx.execute(status ->
+					idempotencyRepository.markCompletedIfOwner(
+							userId, trimmedKey, claimToken, successHttpStatus, responseJson
+					)
+			);
+			if (updated == null || updated == 0) {
+				throw new IdempotencyConflictException(
+						"Idempotency lease expired and was reclaimed by another request; verify transaction status"
+				);
+			}
 
 			return new IdempotencyResult<>(successHttpStatus, result);
 		} catch (RuntimeException ex) {
 			requiresNewTx.executeWithoutResult(status ->
-					idempotencyRepository.findById(keyId).ifPresent(key -> {
-						key.markFailed();
-						idempotencyRepository.save(key);
-					})
+					idempotencyRepository.markFailedIfOwner(userId, trimmedKey, claimToken)
 			);
 			throw ex;
 		}
 	}
 
-	private boolean tryClaimKey(IdempotencyKeyId keyId, String requestHash) {
+	private boolean tryClaimKey(IdempotencyKeyId keyId, String requestHash, String claimToken) {
 		Integer inserted = requiresNewTx.execute(status ->
 				idempotencyRepository.tryInsertClaim(
 						keyId.getUserId(),
 						keyId.getIdempotencyKey(),
 						requestHash,
+						claimToken,
 						Instant.now().plus(KEY_TTL)
 				)
 		);
@@ -104,6 +108,7 @@ public class IdempotencyService implements IdempotencyFacade {
 	private <T> IdempotencyResult<T> handleExistingKey(
 			IdempotencyKeyId keyId,
 			String requestHash,
+			String claimToken,
 			Class<T> responseType
 	) {
 		IdempotencyKey existing = requiresNewTx.execute(status ->
@@ -130,17 +135,18 @@ public class IdempotencyService implements IdempotencyFacade {
 						idempotencyRepository.tryReclaimStaleClaim(
 								keyId.getUserId(),
 								keyId.getIdempotencyKey(),
+								claimToken,
 								staleBefore,
 								Instant.now().plus(KEY_TTL)
 						)
 				);
 				if (reclaimed != null && reclaimed == 1) {
-					return null; // Caller will now execute action.get()
+					return null;
 				}
 			}
 			throw new IdempotencyInProgressException("A request with this Idempotency-Key is currently being processed");
 		}
-		// if all condition check failed means status = failed.
+
 		throw new IdempotencyConflictException("Previous request with this Idempotency-Key failed; generate a new key to retry");
 	}
 

@@ -20,6 +20,9 @@ public class IdempotencyKey {
 	@Column(name = "request_hash", nullable = false, length = 64, columnDefinition = "CHAR(64)")
 	private String requestHash;
 
+	@Column(name = "lock_token", length = 36, columnDefinition = "CHAR(36)")
+	private String lockToken;
+
 	@Enumerated(EnumType.STRING)
 	@Column(name = "status", nullable = false, length = 30)
 	@Builder.Default

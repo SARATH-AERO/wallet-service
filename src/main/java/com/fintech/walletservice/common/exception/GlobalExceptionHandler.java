@@ -217,4 +217,31 @@ public class GlobalExceptionHandler {
 	) {
 		return buildResponse(HttpStatus.SERVICE_UNAVAILABLE, "Service Unavailable", ex.getMessage(), request);
 	}
+
+	// 422 - Refund exceeds remaining refundable amount
+	@ExceptionHandler(RefundExceedsRemainingAmountException.class)
+	public ResponseEntity<ApiErrorResponse> handleRefundExceedsRemaining(
+			RefundExceedsRemainingAmountException ex,
+			HttpServletRequest request
+	) {
+		return buildResponse(HttpStatus.UNPROCESSABLE_ENTITY, "Unprocessable Entity", ex.getMessage(), request);
+	}
+
+	// 422 - Operation invalid for current transaction type or lifecycle state
+	@ExceptionHandler(InvalidTransactionStateException.class)
+	public ResponseEntity<ApiErrorResponse> handleInvalidTransactionState(
+			InvalidTransactionStateException ex,
+			HttpServletRequest request
+	) {
+		return buildResponse(HttpStatus.UNPROCESSABLE_ENTITY, "Unprocessable Entity", ex.getMessage(), request);
+	}
+
+	// 422 - Invalid merchant lifecycle state transition (e.g., reactivating/suspending CLOSED merchant)
+	@ExceptionHandler(InvalidMerchantStateException.class)
+	public ResponseEntity<ApiErrorResponse> handleInvalidMerchantState(
+			InvalidMerchantStateException ex,
+			HttpServletRequest request
+	) {
+		return buildResponse(HttpStatus.UNPROCESSABLE_ENTITY, "Unprocessable Entity", ex.getMessage(), request);
+	}
 }

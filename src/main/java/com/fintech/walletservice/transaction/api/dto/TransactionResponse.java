@@ -9,11 +9,14 @@ import java.time.Instant;
 
 public record TransactionResponse(
 		String referenceId,
+		Long parentTransactionId,
+		String merchantCode,
 		TransactionType type,
 		TransactionStatus status,
 		String externalGatewayRef,
 		String maskedBankAccountRef,
 		BigDecimal amount,
+		BigDecimal refundedAmount,
 		String currency,
 		String failureReason,
 		Instant createdAt,
@@ -22,11 +25,14 @@ public record TransactionResponse(
 	public static TransactionResponse from(Transaction txn) {
 		return new TransactionResponse(
 				txn.getReferenceId(),
+				txn.getParentTransactionId(),
+				txn.getMerchantCode(),
 				txn.getType(),
 				txn.getStatus(),
 				txn.getExternalGatewayRef(),
 				maskAccountRef(txn.getBankAccountRef()),
 				txn.getAmount(),
+				txn.getRefundedAmount(),
 				txn.getCurrency(),
 				txn.getFailureReason(),
 				txn.getCreatedAt(),

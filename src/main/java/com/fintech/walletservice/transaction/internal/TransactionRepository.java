@@ -20,18 +20,25 @@ interface TransactionRepository extends JpaRepository<Transaction, Long> {
 
 	@Lock(LockModeType.PESSIMISTIC_WRITE)
 	@QueryHints({@QueryHint(name = "jakarta.persistence.lock.timeout", value = "3000")})
+	@Query("SELECT t FROM Transaction t WHERE t.referenceId = :referenceId")
+	Optional<Transaction> findByReferenceIdForUpdate(@Param("referenceId") String referenceId);
+
+	@Lock(LockModeType.PESSIMISTIC_WRITE)
+	@QueryHints({@QueryHint(name = "jakarta.persistence.lock.timeout", value = "3000")})
 	@Query("SELECT t FROM Transaction t WHERE t.externalGatewayRef = :externalGatewayRef")
 	Optional<Transaction> findByExternalGatewayRefForUpdate(@Param("externalGatewayRef") String externalGatewayRef);
 
 	@Query("""
 		SELECT t FROM Transaction t
 		WHERE (t.sourceWalletId IN :walletIds OR t.destinationWalletId IN :walletIds)
+		  AND (:type IS NULL OR t.type = :type)
 		  AND (:status IS NULL OR t.status = :status)
 		  AND (:from IS NULL OR t.createdAt >= :from)
 		  AND (:to IS NULL OR t.createdAt <= :to)
 		""")
 	Page<Transaction> findHistoryForWallets(
 			@Param("walletIds") List<Long> walletIds,
+			@Param("type") TransactionType type,
 			@Param("status") TransactionStatus status,
 			@Param("from") Instant from,
 			@Param("to") Instant to,

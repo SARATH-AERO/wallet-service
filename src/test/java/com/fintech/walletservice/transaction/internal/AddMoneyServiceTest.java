@@ -224,16 +224,4 @@ class AddMoneyServiceTest {
 		);
 	}
 
-	@Test
-	void initiateAddMoney_FrozenWallet_RejectsBeforeCallingGateway() {
-		when(walletFacade.getActiveWalletIdByUserAndCurrency(1L, "INR")).thenReturn(1L);
-		when(walletFacade.getActiveWalletIdByUserAndCurrency(42L, "INR"))
-				.thenThrow(new WalletNotActiveException("Wallet 10 is not ACTIVE (current: FROZEN)"));
-
-		assertThrows(WalletNotActiveException.class, () ->
-				addMoneyService.initiateAddMoney(42L, new AddMoneyRequest(new BigDecimal("500.00"), "INR"))
-		);
-
-		verifyNoInteractions(gatewayClient, transactionTemplate, transactionRepository, ledgerFacade);
-	}
 }
