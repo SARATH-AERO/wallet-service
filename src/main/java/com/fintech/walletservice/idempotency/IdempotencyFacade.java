@@ -13,5 +13,17 @@ public interface IdempotencyFacade {
 			Supplier<T> action
 	);
 
+	/**
+	 * Marks the active idempotency claim COMPLETED inside the caller's open DB transaction,
+	 * verifying lease ownership (lock_token). Throws IdempotencyConflictException (rolling back
+	 * the caller's transaction) if the lease expired and was reclaimed by another worker.
+	 */
+	void completeInCurrentTransaction(
+			Long userId,
+			String idempotencyKey,
+			int successHttpStatus,
+			Object responseBody
+	);
+
 	record IdempotencyResult<T>(int httpStatus, T body) {}
 }

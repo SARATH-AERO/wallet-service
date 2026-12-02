@@ -74,17 +74,23 @@ public class MerchantPaymentService {
 				currency
 		);
 
+		// 1. Inside payMerchant / executeMerchantPayment:
+		String trimmedKey = idempotencyKey.trim();
 		return idempotencyFacade.executeIdempotent(
 				customerUserId,
-				idempotencyKey,
+				trimmedKey,
 				normalizedRequest,
 				HttpStatus.CREATED.value(),
 				TransactionResponse.class,
-				() -> executeMerchantPayment(customerUserId, normalizedRequest)
+				() -> executeMerchantPayment(customerUserId, trimmedKey, normalizedRequest)
 		);
 	}
 
-	private TransactionResponse executeMerchantPayment(Long customerUserId, MerchantPaymentRequest request) {
+	private TransactionResponse executeMerchantPayment(
+			Long customerUserId,
+			String idempotencyKey,
+			MerchantPaymentRequest request
+	) {
 		return transactionTemplate.execute(status -> {
 			userFacade.ensureUserActive(customerUserId);
 			Long customerWalletId = walletFacade.getActiveWalletIdByUserAndCurrency(customerUserId, request.currency());
@@ -94,13 +100,14 @@ public class MerchantPaymentService {
 				throw new IllegalArgumentException("Cannot pay your own merchant wallet");
 			}
 
-			// Locks both wallets in ascending ID order, validates active status & balance, debits & credits
 			var balances = walletFacade.executeAtomicWalletTransferByIds(
 					customerWalletId, merchantWalletId, request.amount()
 			);
 
 			Transaction txn = Transaction.builder()
 					.referenceId(generateReferenceId())
+					.initiatedByUserId(customerUserId)
+					.idempotencyKey(idempotencyKey)
 					.type(TransactionType.MERCHANT_PAYMENT)
 					.sourceWalletId(customerWalletId)
 					.destinationWalletId(merchantWalletId)
@@ -122,7 +129,11 @@ public class MerchantPaymentService {
 					request.currency()
 			);
 
-			return TransactionResponse.from(savedTxn);
+			TransactionResponse response = TransactionResponse.from(savedTxn);
+			idempotencyFacade.completeInCurrentTransaction(
+					customerUserId, idempotencyKey, HttpStatus.CREATED.value(), response
+			);
+			return response;
 		});
 	}
 
@@ -140,28 +151,29 @@ public class MerchantPaymentService {
 		RefundIdempotencyPayload idempotencyPayload =
 				new RefundIdempotencyPayload(normalizedRef, scaledAmount, normalizedReason);
 
+		// 2. Inside refundMerchantPayment / executePartialRefund:
+		String trimmedKey = idempotencyKey.trim();
 		return idempotencyFacade.executeIdempotent(
 				callerUserId,
-				idempotencyKey,
+				trimmedKey,
 				idempotencyPayload,
 				HttpStatus.CREATED.value(),
 				TransactionResponse.class,
-				() -> executePartialRefund(callerUserId, isAdmin, normalizedRef, scaledAmount)
+				() -> executePartialRefund(callerUserId, isAdmin, trimmedKey, normalizedRef, scaledAmount)
 		);
 	}
 
 	private TransactionResponse executePartialRefund(
 			Long callerUserId,
 			boolean isAdmin,
+			String idempotencyKey,
 			String originalReferenceId,
 			BigDecimal refundAmount
 	) {
 		return transactionTemplate.execute(status -> {
-			// 1. Lock parent transaction row FOR UPDATE to serialize concurrent refund attempts
 			Transaction originalTxn = transactionRepository.findByReferenceIdForUpdate(originalReferenceId)
 					.orElseThrow(() -> new ResourceNotFoundException("Transaction not found: " + originalReferenceId));
 
-			// 2. Validate transaction type, status, and Merchant/Admin authorization
 			if (originalTxn.getType() != TransactionType.MERCHANT_PAYMENT) {
 				throw new InvalidTransactionStateException("Only MERCHANT_PAYMENT transactions can be refunded");
 			}
@@ -175,7 +187,6 @@ public class MerchantPaymentService {
 			}
 			userFacade.ensureUserActive(callerUserId);
 
-			// 3. Enforce cumulative refundable amount invariant
 			BigDecimal remaining = originalTxn.getRemainingRefundableAmount();
 			if (refundAmount.compareTo(remaining) > 0) {
 				throw new RefundExceedsRemainingAmountException(
@@ -186,17 +197,17 @@ public class MerchantPaymentService {
 			Long merchantWalletId = originalTxn.getDestinationWalletId();
 			Long customerWalletId = originalTxn.getSourceWalletId();
 
-			// 4. Lock merchant & customer wallets in ASC order, debit merchant, credit customer
 			var balances = walletFacade.executeAtomicWalletTransferByIds(
 					merchantWalletId, customerWalletId, refundAmount
 			);
 
-			// 5. Update parent refundedAmount and create child REFUND transaction
 			originalTxn.recordRefund(refundAmount);
 			transactionRepository.save(originalTxn);
 
 			Transaction refundTxn = Transaction.builder()
 					.referenceId(generateReferenceId())
+					.initiatedByUserId(callerUserId)
+					.idempotencyKey(idempotencyKey)
 					.type(TransactionType.REFUND)
 					.sourceWalletId(merchantWalletId)
 					.destinationWalletId(customerWalletId)
@@ -209,7 +220,6 @@ public class MerchantPaymentService {
 
 			Transaction savedRefundTxn = transactionRepository.save(refundTxn);
 
-			// 6. Record 2 compensating double-entry ledger entries
 			ledgerFacade.recordDoubleEntry(
 					savedRefundTxn.getId(),
 					merchantWalletId,
@@ -220,7 +230,11 @@ public class MerchantPaymentService {
 					originalTxn.getCurrency()
 			);
 
-			return TransactionResponse.from(savedRefundTxn);
+			TransactionResponse response = TransactionResponse.from(savedRefundTxn);
+			idempotencyFacade.completeInCurrentTransaction(
+					callerUserId, idempotencyKey, HttpStatus.CREATED.value(), response
+			);
+			return response;
 		});
 	}
 
@@ -234,19 +248,24 @@ public class MerchantPaymentService {
 		String reason = (request != null && request.reason() != null) ? request.reason().trim() : null;
 		ReversalIdempotencyPayload idempotencyPayload = new ReversalIdempotencyPayload(normalizedRef, reason);
 
+		// 3. Inside reverseP2PTransfer / executeP2PReversal:
+		String trimmedKey = idempotencyKey.trim();
 		return idempotencyFacade.executeIdempotent(
 				adminUserId,
-				idempotencyKey,
+				trimmedKey,
 				idempotencyPayload,
 				HttpStatus.CREATED.value(),
 				TransactionResponse.class,
-				() -> executeP2PReversal(normalizedRef)
+				() -> executeP2PReversal(adminUserId, trimmedKey, normalizedRef)
 		);
 	}
 
-	private TransactionResponse executeP2PReversal(String originalReferenceId) {
+	private TransactionResponse executeP2PReversal(
+			Long adminUserId,
+			String idempotencyKey,
+			String originalReferenceId
+	) {
 		return transactionTemplate.execute(status -> {
-			// 1. Lock original P2P_TRANSFER row FOR UPDATE
 			Transaction originalTxn = transactionRepository.findByReferenceIdForUpdate(originalReferenceId)
 					.orElseThrow(() -> new ResourceNotFoundException("Transaction not found: " + originalReferenceId));
 
@@ -259,22 +278,21 @@ public class MerchantPaymentService {
 				);
 			}
 
-			Long senderWalletId = originalTxn.getSourceWalletId();        // User A
-			Long receiverWalletId = originalTxn.getDestinationWalletId(); // User B
+			Long senderWalletId = originalTxn.getSourceWalletId();
+			Long receiverWalletId = originalTxn.getDestinationWalletId();
 			BigDecimal amount = originalTxn.getAmount();
 
-			// 2. Lock wallets in ASC order, debit receiver (User B), credit sender (User A)
-			// Throws InsufficientBalanceException (422) if User B has already spent the funds
 			var balances = walletFacade.executeAtomicWalletTransferByIds(
 					receiverWalletId, senderWalletId, amount
 			);
 
-			// 3. Mark original REVERSED and insert child REVERSAL transaction
 			originalTxn.markReversed();
 			transactionRepository.save(originalTxn);
 
 			Transaction reversalTxn = Transaction.builder()
 					.referenceId(generateReferenceId())
+					.initiatedByUserId(adminUserId)
+					.idempotencyKey(idempotencyKey)
 					.type(TransactionType.REVERSAL)
 					.sourceWalletId(receiverWalletId)
 					.destinationWalletId(senderWalletId)
@@ -286,7 +304,6 @@ public class MerchantPaymentService {
 
 			Transaction savedReversalTxn = transactionRepository.save(reversalTxn);
 
-			// 4. Write 2 compensating ledger entries
 			ledgerFacade.recordDoubleEntry(
 					savedReversalTxn.getId(),
 					receiverWalletId,
@@ -297,7 +314,11 @@ public class MerchantPaymentService {
 					originalTxn.getCurrency()
 			);
 
-			return TransactionResponse.from(savedReversalTxn);
+			TransactionResponse response = TransactionResponse.from(savedReversalTxn);
+			idempotencyFacade.completeInCurrentTransaction(
+					adminUserId, idempotencyKey, HttpStatus.CREATED.value(), response
+			);
+			return response;
 		});
 	}
 

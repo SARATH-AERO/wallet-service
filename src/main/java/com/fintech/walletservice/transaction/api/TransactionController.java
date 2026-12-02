@@ -51,14 +51,14 @@ public class TransactionController {
 			@RequestHeader("Idempotency-Key") String idempotencyKey,
 			@Valid @RequestBody AddMoneyRequest request
 	) {
-		Long userId = Long.valueOf( Objects.requireNonNull( jwt.getSubject( ) ) );
+		Long userId = Long.valueOf(Objects.requireNonNull(jwt.getSubject()));
 		IdempotencyFacade.IdempotencyResult<TransactionResponse> result = idempotencyFacade.executeIdempotent(
 				userId,
 				idempotencyKey,
 				request,
 				HttpStatus.ACCEPTED.value(),
 				TransactionResponse.class,
-				() -> addMoneyService.initiateAddMoney(userId, request)
+				() -> addMoneyService.initiateAddMoney(userId, idempotencyKey, request)
 		);
 		return ResponseEntity.status(result.httpStatus()).body(result.body());
 	}

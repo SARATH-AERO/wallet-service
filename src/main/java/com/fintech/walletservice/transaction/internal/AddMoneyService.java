@@ -55,6 +55,10 @@ public class AddMoneyService {
 	 * Step C (DB Tx): Update transaction to PENDING (or FAILED).
 	 */
 	public TransactionResponse initiateAddMoney(Long userId, AddMoneyRequest request) {
+		return initiateAddMoney(userId, null, request);
+	}
+
+	public TransactionResponse initiateAddMoney(Long userId, String idempotencyKey, AddMoneyRequest request) {
 		String currency = (request.currency() == null || request.currency().isBlank())
 				? "INR"
 				: request.currency().toUpperCase().trim();
@@ -64,15 +68,25 @@ public class AddMoneyService {
 		}
 
 		BigDecimal scaledAmount = MoneyUtils.requirePositiveScale4(request.amount(), "Amount");
+		String normalizedKey = (idempotencyKey == null || idempotencyKey.isBlank()) ? null : idempotencyKey.trim();
 
 		Long escrowWalletId = walletFacade.getActiveWalletIdByUserAndCurrency(SYSTEM_ESCROW_USER_ID, currency);
 		Long userWalletId = walletFacade.getActiveWalletIdByUserAndCurrency(userId, currency);
-		String referenceId = "TXN_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16).toUpperCase();
+		String generatedRef = "TXN_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16).toUpperCase();
 
-		// Step A: Persist INITIATED record in a short DB transaction
+		// Step A: Idempotently check existing row or persist INITIATED record in a short DB transaction
 		Transaction initiatedTxn = transactionTemplate.execute(status -> {
+			if (normalizedKey != null) {
+				var existing = transactionRepository.findByInitiatedByUserIdAndIdempotencyKey(userId, normalizedKey);
+				if (existing.isPresent()) {
+					return existing.get();
+				}
+			}
+
 			Transaction txn = Transaction.builder()
-					.referenceId(referenceId)
+					.referenceId(generatedRef)
+					.initiatedByUserId(userId)
+					.idempotencyKey(normalizedKey)
 					.type(TransactionType.ADD_MONEY)
 					.sourceWalletId(escrowWalletId)
 					.destinationWalletId(userWalletId)
@@ -82,6 +96,12 @@ public class AddMoneyService {
 					.build();
 			return transactionRepository.save(txn);
 		});
+
+		if (initiatedTxn.getStatus() != TransactionStatus.INITIATED) {
+			return TransactionResponse.from(initiatedTxn);
+		}
+
+		String referenceId = initiatedTxn.getReferenceId();
 
 		// Step B: Call external gateway OUTSIDE any DB transaction
 		SimulatedPaymentGatewayClient.GatewayInitResult gatewayResult;

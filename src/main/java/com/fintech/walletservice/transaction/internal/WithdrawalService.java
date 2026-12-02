@@ -76,13 +76,14 @@ public class WithdrawalService {
 				request.bankAccountRef().trim()
 		);
 
+		String trimmedKey = idempotencyKey.trim();
 		return idempotencyFacade.executeIdempotent(
 				userId,
-				idempotencyKey,
+				trimmedKey,
 				normalizedRequest,
 				HttpStatus.ACCEPTED.value(),
 				TransactionResponse.class,
-				() -> executeWithdrawal(userId, normalizedRequest)
+				() -> executeWithdrawal(userId, trimmedKey, normalizedRequest)
 		);
 	}
 
@@ -93,11 +94,18 @@ public class WithdrawalService {
 	 * Step C (DB Tx): Lock row; on accepted -> PENDING; on sync rejection -> FAILED + release funds;
 	 *                 on timeout -> leave INITIATED with funds reserved for Slice 6 reconciliation.
 	 */
-	private TransactionResponse executeWithdrawal(Long userId, WithdrawalRequest request) {
-		String referenceId = "TXN_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16).toUpperCase();
+	private TransactionResponse executeWithdrawal(Long userId, String idempotencyKey, WithdrawalRequest request) {
+		String generatedRef = "TXN_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16).toUpperCase();
 
-		// Step A: Reserve funds and persist INITIATED withdrawal in a short DB transaction
+		// Step A: Idempotently check existing row, reserve funds, and persist INITIATED withdrawal
 		Transaction initiatedTxn = transactionTemplate.execute(status -> {
+			if (idempotencyKey != null) {
+				var existing = transactionRepository.findByInitiatedByUserIdAndIdempotencyKey(userId, idempotencyKey);
+				if (existing.isPresent()) {
+					return existing.get();
+				}
+			}
+
 			userFacade.ensureUserActive(userId);
 
 			Long userWalletId = walletFacade.getActiveWalletIdByUserAndCurrency(userId, request.currency());
@@ -106,7 +114,9 @@ public class WithdrawalService {
 			walletFacade.reserveFunds(userWalletId, request.amount());
 
 			Transaction txn = Transaction.builder()
-					.referenceId(referenceId)
+					.referenceId(generatedRef)
+					.initiatedByUserId(userId)
+					.idempotencyKey(idempotencyKey)
 					.type(TransactionType.WITHDRAWAL)
 					.sourceWalletId(userWalletId)
 					.destinationWalletId(escrowWalletId)
@@ -118,6 +128,13 @@ public class WithdrawalService {
 
 			return transactionRepository.save(txn);
 		});
+
+		// If recovered row already progressed past INITIATED, return it directly without re-calling gateway
+		if (initiatedTxn.getStatus() != TransactionStatus.INITIATED) {
+			return TransactionResponse.from(initiatedTxn);
+		}
+
+		String referenceId = initiatedTxn.getReferenceId();
 
 		// Step B: Call external gateway OUTSIDE any DB transaction
 		SimulatedPaymentGatewayClient.GatewayInitResult gatewayResult;
@@ -133,7 +150,6 @@ public class WithdrawalService {
 					+ "Leaving transaction INITIATED with funds reserved for reconciliation.", referenceId, ex);
 			return TransactionResponse.from(initiatedTxn);
 		} catch (RuntimeException ex) {
-			// Unknown outcome: do NOT release funds blindly; defer to reconciliation
 			log.error("Unexpected error calling gateway for referenceId={}. "
 					+ "Leaving transaction INITIATED with funds reserved for reconciliation.", referenceId, ex);
 			return TransactionResponse.from(initiatedTxn);

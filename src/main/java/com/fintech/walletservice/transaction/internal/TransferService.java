@@ -69,17 +69,18 @@ public class TransferService {
 				currency
 		);
 
+		String trimmedKey = idempotencyKey.trim();
 		return idempotencyFacade.executeIdempotent(
 				senderUserId,
-				idempotencyKey,
+				trimmedKey,
 				normalizedRequest,
 				HttpStatus.CREATED.value(),
 				TransactionResponse.class,
-				() -> executeP2PTransfer(senderUserId, normalizedRequest)
+				() -> executeP2PTransfer(senderUserId, trimmedKey, normalizedRequest)
 		);
 	}
 
-	private TransactionResponse executeP2PTransfer(Long senderUserId, TransferRequest request) {
+	private TransactionResponse executeP2PTransfer(Long senderUserId, String idempotencyKey, TransferRequest request) {
 		return transactionTemplate.execute(status -> {
 			userFacade.ensureUserActive(senderUserId);
 			Long receiverUserId = userFacade.getActiveUserIdByEmail(request.receiverEmail());
@@ -88,7 +89,6 @@ public class TransferService {
 				throw new IllegalArgumentException("Cannot transfer funds to your own account");
 			}
 
-			// Single DB round-trip: locks both wallets in ascending ID order, validates status/balance, debits & credits
 			var balances = walletFacade.executeAtomicTransfer(
 					senderUserId, receiverUserId, request.currency(), request.amount()
 			);
@@ -96,6 +96,8 @@ public class TransferService {
 			String referenceId = "TXN_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16).toUpperCase();
 			Transaction txn = Transaction.builder()
 					.referenceId(referenceId)
+					.initiatedByUserId(senderUserId)
+					.idempotencyKey(idempotencyKey)
 					.type(TransactionType.P2P_TRANSFER)
 					.sourceWalletId(balances.senderWalletId())
 					.destinationWalletId(balances.receiverWalletId())
@@ -116,7 +118,11 @@ public class TransferService {
 					request.currency()
 			);
 
-			return TransactionResponse.from(savedTxn);
+			TransactionResponse response = TransactionResponse.from(savedTxn);
+			idempotencyFacade.completeInCurrentTransaction(
+					senderUserId, idempotencyKey, HttpStatus.CREATED.value(), response
+			);
+			return response;
 		});
 	}
 

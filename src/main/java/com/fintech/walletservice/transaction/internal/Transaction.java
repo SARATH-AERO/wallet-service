@@ -14,7 +14,8 @@ import java.time.Instant;
 		name = "transactions",
 		uniqueConstraints = {
 				@UniqueConstraint(name = "uk_transactions_reference_id", columnNames = "reference_id"),
-				@UniqueConstraint(name = "uk_transactions_gateway_ref", columnNames = "external_gateway_ref")
+				@UniqueConstraint(name = "uk_transactions_gateway_ref", columnNames = "external_gateway_ref"),
+				@UniqueConstraint(name = "uk_transactions_user_idem", columnNames = {"initiated_by_user_id", "idempotency_key"})
 		}
 )
 @Getter
@@ -29,6 +30,12 @@ public class Transaction {
 
 	@Column(name = "reference_id", nullable = false, updatable = false, length = 64)
 	private String referenceId;
+
+	@Column(name = "initiated_by_user_id", updatable = false)
+	private Long initiatedByUserId;
+
+	@Column(name = "idempotency_key", updatable = false, length = 64)
+	private String idempotencyKey;
 
 	@Enumerated(EnumType.STRING)
 	@Column(name = "type", nullable = false, updatable = false, length = 30)

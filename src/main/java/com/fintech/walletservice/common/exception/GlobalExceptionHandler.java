@@ -115,6 +115,8 @@ public class GlobalExceptionHandler {
 				message = "Mobile number already registered";
 			} else if (cause.contains("uk_wallets_user_currency")) {
 				message = "Wallet already exists for this currency";
+			} else if (cause.contains("uk_transactions_user_idem")) {
+				message = "Transaction already recorded for this Idempotency-Key";
 			}
 		}
 

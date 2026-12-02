@@ -7,6 +7,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.ObjectMapper;
 
@@ -23,6 +25,7 @@ public class IdempotencyService implements IdempotencyFacade {
 
 	private static final Duration KEY_TTL = Duration.ofHours(24);
 	private static final Duration IN_PROGRESS_TIMEOUT = Duration.ofSeconds(30);
+	private static final ThreadLocal<ClaimContext> CURRENT_CLAIM = new ThreadLocal<>();
 
 	private final IdempotencyRepository idempotencyRepository;
 	private final ObjectMapper objectMapper;
@@ -57,39 +60,75 @@ public class IdempotencyService implements IdempotencyFacade {
 		IdempotencyKeyId keyId = new IdempotencyKeyId(userId, trimmedKey);
 		String claimToken = UUID.randomUUID().toString();
 
-		// 1. Try to claim the key with our unique fencing token
 		boolean claimed = tryClaimKey(keyId, requestHash, claimToken);
 		if (!claimed) {
 			IdempotencyResult<T> existingResult = handleExistingKey(keyId, requestHash, claimToken, responseType);
 			if (existingResult != null) {
 				return existingResult;
 			}
-			// Reclaimed stale IN_PROGRESS key using our claimToken -> execute action
 		}
 
-		// 2. Execute business action and finalize only if we still own the lease
+		ClaimContext context = new ClaimContext(trimmedKey, claimToken);
+		CURRENT_CLAIM.set(context);
 		try {
 			T result = action.get();
-			String responseJson = serialize(result);
 
-			Integer updated = requiresNewTx.execute(status ->
-					idempotencyRepository.markCompletedIfOwner(
-							userId, trimmedKey, claimToken, successHttpStatus, responseJson
-					)
-			);
-			if (updated == null || updated == 0) {
-				throw new IdempotencyConflictException(
-						"Idempotency lease expired and was reclaimed by another request; verify transaction status"
+			// Multi-step flows (AddMoney / Withdrawal) finalize here after Step C;
+			// single-TX flows have already committed COMPLETED inside their own DB transaction.
+			if (!context.completedInCallerTx) {
+				String responseJson = serialize(result);
+				Integer updated = requiresNewTx.execute(status ->
+						idempotencyRepository.markCompletedIfOwner(
+								userId, trimmedKey, claimToken, successHttpStatus, responseJson
+						)
 				);
+				if (updated == null || updated == 0) {
+					throw new IdempotencyConflictException(
+							"Idempotency lease expired and was reclaimed by another request; verify transaction status"
+					);
+				}
 			}
 
 			return new IdempotencyResult<>(successHttpStatus, result);
 		} catch (RuntimeException ex) {
+			// Safe even if completeInCurrentTransaction ran: WHERE status = 'IN_PROGRESS' is a no-op if committed,
+			// and marks FAILED if the caller's transaction rolled back.
 			requiresNewTx.executeWithoutResult(status ->
 					idempotencyRepository.markFailedIfOwner(userId, trimmedKey, claimToken)
 			);
 			throw ex;
+		} finally {
+			CURRENT_CLAIM.remove();
 		}
+	}
+
+	@Override
+	@Transactional(propagation = Propagation.MANDATORY)
+	public void completeInCurrentTransaction(
+			Long userId,
+			String idempotencyKey,
+			int successHttpStatus,
+			Object responseBody
+	) {
+		ClaimContext context = CURRENT_CLAIM.get();
+		if (context == null) {
+			return;
+		}
+
+		String responseJson = serialize(responseBody);
+		int updated = idempotencyRepository.markCompletedIfOwner(
+				userId,
+				context.idempotencyKey,
+				context.claimToken,
+				successHttpStatus,
+				responseJson
+		);
+		if (updated == 0) {
+			throw new IdempotencyConflictException(
+					"Idempotency lease expired and was reclaimed by another request; rolling back transaction"
+			);
+		}
+		context.completedInCallerTx = true;
 	}
 
 	private boolean tryClaimKey(IdempotencyKeyId keyId, String requestHash, String claimToken) {
@@ -173,6 +212,17 @@ public class IdempotencyService implements IdempotencyFacade {
 			return HexFormat.of().formatHex(hash);
 		} catch (Exception ex) {
 			throw new IllegalStateException("SHA-256 unavailable", ex);
+		}
+	}
+
+	private static final class ClaimContext {
+		final String idempotencyKey;
+		final String claimToken;
+		boolean completedInCallerTx;
+
+		ClaimContext(String idempotencyKey, String claimToken) {
+			this.idempotencyKey = idempotencyKey;
+			this.claimToken = claimToken;
 		}
 	}
 }

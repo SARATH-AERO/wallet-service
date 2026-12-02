@@ -255,4 +255,42 @@ class WithdrawalServiceTest {
 		verifyNoInteractions(walletFacade, ledgerFacade);
 		verify(transactionRepository, never()).save(any());
 	}
+
+	@Test
+	void staleReclaimAfterStepACrash_ReusesExistingReferenceIdWithoutReservingTwice() {
+		stubPassThroughIdempotencyAndTx();
+
+		Transaction committedInitiatedTxn = Transaction.builder()
+				.id(206L)
+				.referenceId("TXN_WD_CRASHED")
+				.initiatedByUserId(42L)
+				.idempotencyKey("idem-crash-recover")
+				.type(TransactionType.WITHDRAWAL)
+				.sourceWalletId(10L)
+				.destinationWalletId(1L)
+				.amount(new BigDecimal("2000.0000"))
+				.currency("INR")
+				.bankAccountRef("HDFC-1234")
+				.status(TransactionStatus.INITIATED)
+				.build();
+
+		when(transactionRepository.findByInitiatedByUserIdAndIdempotencyKey(42L, "idem-crash-recover"))
+				.thenReturn(Optional.of(committedInitiatedTxn));
+		when(gatewayClient.initiatePayout("TXN_WD_CRASHED", new BigDecimal("2000.0000"), "INR", "HDFC-1234"))
+				.thenReturn(new SimulatedPaymentGatewayClient.GatewayInitResult(true, "GW_PO_RECOVERED", null));
+		when(transactionRepository.findByIdForUpdate(206L))
+				.thenReturn(Optional.of(committedInitiatedTxn));
+		when(transactionRepository.save(committedInitiatedTxn))
+				.thenReturn(committedInitiatedTxn);
+
+		IdempotencyResult<TransactionResponse> result = withdrawalService.initiateWithdrawal(
+				42L, "idem-crash-recover", new WithdrawalRequest(new BigDecimal("2000.00"), "INR", "HDFC-1234")
+		);
+
+		assertEquals(202, result.httpStatus());
+		assertEquals("TXN_WD_CRASHED", result.body().referenceId());
+		assertEquals(TransactionStatus.PENDING, result.body().status());
+		assertEquals("GW_PO_RECOVERED", result.body().externalGatewayRef());
+		verify(walletFacade, never()).reserveFunds(anyLong(), any());
+	}
 }
