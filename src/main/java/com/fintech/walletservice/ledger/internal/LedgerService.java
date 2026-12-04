@@ -9,6 +9,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.List;
+import java.util.Objects;
 
 @Service
 public class LedgerService implements LedgerFacade {
@@ -37,6 +38,7 @@ public class LedgerService implements LedgerFacade {
 			throw new IllegalArgumentException("Ledger amount must be greater than zero");
 		}
 
+		Objects.requireNonNull(currency, "Currency must not be null");
 		BigDecimal scaledAmount = MoneyUtils.requirePositiveScale4(amount, "Ledger amount");
 		String normalizedCurrency = currency.toUpperCase().trim();
 

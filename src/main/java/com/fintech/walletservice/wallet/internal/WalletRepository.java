@@ -50,4 +50,18 @@ interface WalletRepository extends JpaRepository<Wallet, Long> {
 			@Param("currency") String currency
 	);
 
+	interface WalletIdStatusView {
+		Long getId();
+		WalletStatus getStatus();
+	}
+
+	@Query("SELECT w.id AS id, w.status AS status FROM Wallet w WHERE w.userId = :userId AND w.currency = :currency")
+	Optional<WalletIdStatusView> findIdAndStatusByUserIdAndCurrency(
+			@Param("userId") Long userId,
+			@Param("currency") String currency
+	);
+
+	@Query("SELECT w.id FROM Wallet w WHERE w.userId = :userId")
+	List<Long> findIdsByUserId(@Param("userId") Long userId);
+
 }

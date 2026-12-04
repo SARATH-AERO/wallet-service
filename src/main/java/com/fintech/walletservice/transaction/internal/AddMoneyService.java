@@ -2,14 +2,21 @@ package com.fintech.walletservice.transaction.internal;
 
 import com.fintech.walletservice.common.exception.ResourceNotFoundException;
 import com.fintech.walletservice.common.exception.TransactionNotReadyException;
+import com.fintech.walletservice.common.observability.WalletMetrics;
 import com.fintech.walletservice.common.util.MoneyUtils;
+import com.fintech.walletservice.idempotency.IdempotencyFacade;
+import com.fintech.walletservice.idempotency.IdempotencyFacade.IdempotencyResult;
 import com.fintech.walletservice.ledger.LedgerFacade;
 import com.fintech.walletservice.transaction.api.dto.AddMoneyRequest;
 import com.fintech.walletservice.transaction.api.dto.GatewayWebhookRequest;
 import com.fintech.walletservice.transaction.api.dto.TransactionResponse;
+import com.fintech.walletservice.user.UserFacade;
 import com.fintech.walletservice.wallet.WalletFacade;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -17,48 +24,90 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.util.Set;
 import java.util.UUID;
 
 @Service
 public class AddMoneyService {
 
-	private final TransactionRepository transactionRepository;
-	private final WalletFacade walletFacade;
-	private final LedgerFacade ledgerFacade;
-	private final SimulatedPaymentGatewayClient gatewayClient;
-	private final TransactionTemplate transactionTemplate;
-	public static final  Long        SYSTEM_ESCROW_USER_ID = 1L;
-	private static final Set<String> SUPPORTED_CURRENCIES  = Set.of("INR");
-
+	public static final Long SYSTEM_ESCROW_USER_ID = 1L;
+	private static final Set<String> SUPPORTED_CURRENCIES = Set.of("INR");
 	private static final Logger log = LoggerFactory.getLogger(AddMoneyService.class);
 
+	private final TransactionRepository transactionRepository;
+	private final UserFacade userFacade;
+	private final WalletFacade walletFacade;
+	private final LedgerFacade ledgerFacade;
+	private final IdempotencyFacade idempotencyFacade;
+	private final SimulatedPaymentGatewayClient gatewayClient;
+	private final TransactionTemplate transactionTemplate;
+	private final WalletMetrics walletMetrics;
+
+	@Autowired
 	public AddMoneyService(
+			TransactionRepository transactionRepository,
+			UserFacade userFacade,
+			WalletFacade walletFacade,
+			LedgerFacade ledgerFacade,
+			IdempotencyFacade idempotencyFacade,
+			SimulatedPaymentGatewayClient gatewayClient,
+			TransactionTemplate transactionTemplate,
+			WalletMetrics walletMetrics
+	) {
+		this.transactionRepository = transactionRepository;
+		this.userFacade = userFacade;
+		this.walletFacade = walletFacade;
+		this.ledgerFacade = ledgerFacade;
+		this.idempotencyFacade = idempotencyFacade;
+		this.gatewayClient = gatewayClient;
+		this.transactionTemplate = transactionTemplate;
+		this.walletMetrics = walletMetrics;
+	}
+
+	// Preserves 5-arg constructor for unit tests
+	AddMoneyService(
 			TransactionRepository transactionRepository,
 			WalletFacade walletFacade,
 			LedgerFacade ledgerFacade,
 			SimulatedPaymentGatewayClient gatewayClient,
 			TransactionTemplate transactionTemplate
 	) {
-		this.transactionRepository = transactionRepository;
-		this.walletFacade = walletFacade;
-		this.ledgerFacade = ledgerFacade;
-		this.gatewayClient = gatewayClient;
-		this.transactionTemplate = transactionTemplate;
+		this(
+				transactionRepository,
+				new NoOpUserFacade(),
+				walletFacade,
+				ledgerFacade,
+				null,
+				gatewayClient,
+				transactionTemplate,
+				new WalletMetrics(new SimpleMeterRegistry())
+		);
 	}
 
-	/**
-	 * 3-Step Transaction Boundary Split:
-	 * Step A (DB Tx): Save INITIATED transaction and release DB connection.
-	 * Step B (No Tx): Call external payment gateway.
-	 * Step C (DB Tx): Update transaction to PENDING (or FAILED).
-	 */
 	public TransactionResponse initiateAddMoney(Long userId, AddMoneyRequest request) {
-		return initiateAddMoney(userId, null, request);
+		AddMoneyRequest normalizedRequest = normalizeRequest(request);
+		return executeAddMoney(userId, null, normalizedRequest);
 	}
 
-	public TransactionResponse initiateAddMoney(Long userId, String idempotencyKey, AddMoneyRequest request) {
+	public IdempotencyResult<TransactionResponse> initiateAddMoney(
+			Long userId,
+			String idempotencyKey,
+			AddMoneyRequest request
+	) {
+		AddMoneyRequest normalizedRequest = normalizeRequest(request);
+		String trimmedKey = (idempotencyKey == null) ? "" : idempotencyKey.trim();
+
+		return idempotencyFacade.executeIdempotent(
+				userId,
+				trimmedKey,
+				normalizedRequest,
+				HttpStatus.ACCEPTED.value(),
+				TransactionResponse.class,
+				() -> executeAddMoney(userId, trimmedKey, normalizedRequest)
+		);
+	}
+
+	private AddMoneyRequest normalizeRequest(AddMoneyRequest request) {
 		String currency = (request.currency() == null || request.currency().isBlank())
 				? "INR"
 				: request.currency().toUpperCase().trim();
@@ -68,10 +117,14 @@ public class AddMoneyService {
 		}
 
 		BigDecimal scaledAmount = MoneyUtils.requirePositiveScale4(request.amount(), "Amount");
-		String normalizedKey = (idempotencyKey == null || idempotencyKey.isBlank()) ? null : idempotencyKey.trim();
+		return new AddMoneyRequest(scaledAmount, currency);
+	}
 
-		Long escrowWalletId = walletFacade.getActiveWalletIdByUserAndCurrency(SYSTEM_ESCROW_USER_ID, currency);
-		Long userWalletId = walletFacade.getActiveWalletIdByUserAndCurrency(userId, currency);
+	private TransactionResponse executeAddMoney(Long userId, String normalizedKey, AddMoneyRequest request) {
+		userFacade.ensureUserActive(userId);
+
+		Long escrowWalletId = walletFacade.getActiveWalletIdByUserAndCurrency(SYSTEM_ESCROW_USER_ID, request.currency());
+		Long userWalletId = walletFacade.getActiveWalletIdByUserAndCurrency(userId, request.currency());
 		String generatedRef = "TXN_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16).toUpperCase();
 
 		// Step A: Idempotently check existing row or persist INITIATED record in a short DB transaction
@@ -90,8 +143,8 @@ public class AddMoneyService {
 					.type(TransactionType.ADD_MONEY)
 					.sourceWalletId(escrowWalletId)
 					.destinationWalletId(userWalletId)
-					.amount(scaledAmount)
-					.currency(currency)
+					.amount(request.amount())
+					.currency(request.currency())
 					.status(TransactionStatus.INITIATED)
 					.build();
 			return transactionRepository.save(txn);
@@ -106,7 +159,7 @@ public class AddMoneyService {
 		// Step B: Call external gateway OUTSIDE any DB transaction
 		SimulatedPaymentGatewayClient.GatewayInitResult gatewayResult;
 		try {
-			gatewayResult = gatewayClient.initiateCharge(referenceId, scaledAmount, currency);
+			gatewayResult = gatewayClient.initiateCharge(referenceId, request.amount(), request.currency());
 		} catch (GatewayTimeoutException ex) {
 			log.warn("Gateway timeout during add-money initiation for referenceId={}. "
 					+ "Leaving transaction INITIATED for reconciliation.", referenceId, ex);
@@ -131,6 +184,7 @@ public class AddMoneyService {
 				txn.markPending(finalResult.externalGatewayRef());
 			} else {
 				txn.markFailed(finalResult.failureReason() != null ? finalResult.failureReason() : "Gateway rejected request");
+				walletMetrics.recordTransaction(txn.getType().name(), txn.getStatus().name());
 			}
 			return transactionRepository.save(txn);
 		});
@@ -138,9 +192,6 @@ public class AddMoneyService {
 		return TransactionResponse.from(updatedTxn);
 	}
 
-	/**
-	 * Locked, idempotent webhook handler.
-	 */
 	@Transactional
 	public void handleGatewayCallback(GatewayWebhookRequest request) {
 		Transaction txn = transactionRepository.findByExternalGatewayRefForUpdate(request.externalGatewayRef())
@@ -157,7 +208,6 @@ public class AddMoneyService {
 					"Transaction " + txn.getReferenceId() + " is still initializing; retry webhook"
 			);
 		}
-		// Idempotency guard: already finalized (SUCCESS / FAILED / REVERSED) -> safe no-op
 		if (txn.getStatus() != TransactionStatus.PENDING) {
 			return;
 		}
@@ -188,6 +238,7 @@ public class AddMoneyService {
 		}
 
 		transactionRepository.save(txn);
+		walletMetrics.recordTransaction(txn.getType().name(), txn.getStatus().name());
 	}
 
 	@Transactional(readOnly = true)
@@ -204,5 +255,12 @@ public class AddMoneyService {
 		}
 
 		return TransactionResponse.from(txn);
+	}
+
+	private static final class NoOpUserFacade implements UserFacade {
+		@Override public void ensureUserActive(Long userId) {}
+		@Override public Long getActiveUserIdByEmail(String email) { throw new UnsupportedOperationException(); }
+		@Override public String getUserEmailById(Long userId) { throw new UnsupportedOperationException(); }
+		@Override public Long createUserWithRole(String n, String e, String m, String p, String r) { throw new UnsupportedOperationException(); }
 	}
 }

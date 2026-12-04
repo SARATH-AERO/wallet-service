@@ -1,11 +1,15 @@
 package com.fintech.walletservice.wallet.internal;
 
+import com.fintech.walletservice.common.cache.RedisCacheConfig;
 import com.fintech.walletservice.common.exception.DuplicateResourceException;
 import com.fintech.walletservice.common.exception.ResourceNotFoundException;
 import com.fintech.walletservice.common.exception.WalletNotActiveException;
 import com.fintech.walletservice.common.util.MoneyUtils;
 import com.fintech.walletservice.wallet.WalletFacade;
 import com.fintech.walletservice.wallet.api.dto.WalletResponse;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.cache.annotation.Cacheable;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -19,9 +23,12 @@ import java.util.stream.Stream;
 public class WalletService implements WalletFacade {
 
 	private final WalletRepository walletRepository;
+	private final ApplicationEventPublisher eventPublisher;
 
-	public WalletService(WalletRepository walletRepository) {
+	@Autowired
+	public WalletService(WalletRepository walletRepository, ApplicationEventPublisher eventPublisher) {
 		this.walletRepository = walletRepository;
+		this.eventPublisher = eventPublisher;
 	}
 
 	@Override
@@ -37,6 +44,7 @@ public class WalletService implements WalletFacade {
 	}
 
 	@Transactional(readOnly = true)
+	@Cacheable(cacheNames = RedisCacheConfig.USER_WALLETS_CACHE, key = "#userId")
 	public List<WalletResponse> getUserWallets(Long userId) {
 		return walletRepository.findAllByUserId(userId).stream()
 				.map(WalletResponse::from)
@@ -44,41 +52,22 @@ public class WalletService implements WalletFacade {
 	}
 
 	@Transactional(readOnly = true)
+	@Cacheable(
+			cacheNames = RedisCacheConfig.USER_WALLET_CURRENCY_CACHE,
+			key = "#userId + ':' + #currency.toUpperCase().trim()",
+			condition = "#currency != null && !#currency.isBlank()"
+	)
 	public WalletResponse getUserWalletByCurrency(Long userId, String currency) {
-		Wallet wallet = walletRepository.findByUserIdAndCurrency(userId, currency.toUpperCase().trim())
+		String normalizedCurrency = normalizeCurrency(currency);
+		Wallet wallet = walletRepository.findByUserIdAndCurrency(userId, normalizedCurrency)
 				.orElseThrow(() -> new ResourceNotFoundException("Wallet not found for currency: " + currency));
 		return WalletResponse.from(wallet);
 	}
 
 	@Override
 	@Transactional(readOnly = true)
-	public Long getWalletIdByUserAndCurrency(Long userId, String currency) {
-		Wallet wallet = walletRepository.findByUserIdAndCurrency(userId, currency.toUpperCase().trim())
-				.orElseThrow(() -> new ResourceNotFoundException("Wallet not found for currency: " + currency));
-		return wallet.getId();
-	}
-
-	@Override
-	@Transactional(readOnly = true)
 	public boolean isWalletOwnedByUser(Long walletId, Long userId) {
 		return walletRepository.existsByIdAndUserId(walletId, userId);
-	}
-
-	@Override
-	@Transactional(readOnly = true)
-	public Long getActiveWalletIdByUserAndCurrency(Long userId, String currency) {
-		Wallet wallet = walletRepository.findByUserIdAndCurrency(userId, currency.toUpperCase().trim())
-				.orElseThrow(() -> new ResourceNotFoundException("Wallet not found for currency: " + currency));
-		ensureWalletActive(wallet);
-		return wallet.getId();
-	}
-
-	@Override
-	@Transactional(readOnly = true)
-	public List<Long> getWalletIdsByUserId(Long userId) {
-		return walletRepository.findAllByUserId(userId).stream()
-				.map(Wallet::getId)
-				.toList();
 	}
 
 	@Override
@@ -90,9 +79,8 @@ public class WalletService implements WalletFacade {
 			BigDecimal amount
 	) {
 		BigDecimal scaledAmount = validateAndScaleAmount(amount);
-		String normalizedCurrency = currency.toUpperCase().trim();
+		String normalizedCurrency = normalizeCurrency( currency );
 
-		// 1. Single SELECT ... FOR UPDATE query in ascending ID order
 		List<Wallet> wallets = walletRepository.findAllByUserIdsAndCurrencyForUpdate(
 				List.of(senderUserId, receiverUserId), normalizedCurrency
 		);
@@ -107,9 +95,11 @@ public class WalletService implements WalletFacade {
 				.findFirst()
 				.orElseThrow(() -> new ResourceNotFoundException("Receiver wallet not found for currency: " + normalizedCurrency));
 
-		// 2. Domain methods validate status (WalletNotActiveException) & available balance
 		senderWallet.debit(scaledAmount);
+		publishBalanceChanged(senderWallet);
+
 		receiverWallet.credit(scaledAmount);
+		publishBalanceChanged(receiverWallet);
 
 		return new TransferBalanceResult(
 				senderWallet.getId(),
@@ -135,7 +125,6 @@ public class WalletService implements WalletFacade {
 				.sorted()
 				.toList();
 
-		// 1. Single SELECT ... FOR UPDATE query in ascending ID order
 		List<Wallet> wallets = walletRepository.findAllByIdInForUpdate(sortedIds);
 
 		Wallet sourceWallet = wallets.stream()
@@ -148,9 +137,11 @@ public class WalletService implements WalletFacade {
 				.findFirst()
 				.orElseThrow(() -> new ResourceNotFoundException("Destination wallet not found: " + destinationWalletId));
 
-		// 2. Debit & credit in-memory (flushed automatically at transaction commit)
 		sourceWallet.debit(scaledAmount);
+		publishBalanceChanged(sourceWallet);
+
 		destinationWallet.credit(scaledAmount);
+		publishBalanceChanged(destinationWallet);
 
 		return new WalletPairBalanceResult(
 				sourceWallet.getBalance(),
@@ -158,14 +149,8 @@ public class WalletService implements WalletFacade {
 		);
 	}
 
-	private void ensureWalletActive(Wallet wallet) {
-		if (wallet.getStatus() != WalletStatus.ACTIVE) {
-			throw new WalletNotActiveException("Wallet " + wallet.getId() + " is not ACTIVE (current: " + wallet.getStatus() + ")");
-		}
-	}
-
 	private Wallet createAndSaveWallet(Long userId, String currency) {
-		String normalizedCurrency = currency.toUpperCase().trim();
+		String normalizedCurrency = normalizeCurrency(currency);
 
 		if (walletRepository.existsByUserIdAndCurrency(userId, normalizedCurrency)) {
 			throw new DuplicateResourceException("Wallet already exists for currency: " + normalizedCurrency);
@@ -179,7 +164,9 @@ public class WalletService implements WalletFacade {
 				.status(WalletStatus.ACTIVE)
 				.build();
 
-		return walletRepository.save(wallet);
+		Wallet saved = walletRepository.save(wallet);
+		publishBalanceChanged(saved);
+		return saved;
 	}
 
 	private BigDecimal validateAndScaleAmount(BigDecimal amount) {
@@ -193,6 +180,7 @@ public class WalletService implements WalletFacade {
 		Wallet wallet = walletRepository.findByIdForUpdate(walletId)
 				.orElseThrow(() -> new ResourceNotFoundException("Wallet not found: " + walletId));
 		wallet.reserveFunds(scaledAmount);
+		publishBalanceChanged(wallet);
 	}
 
 	@Override
@@ -201,7 +189,9 @@ public class WalletService implements WalletFacade {
 		BigDecimal scaledAmount = validateAndScaleAmount(amount);
 		Wallet wallet = walletRepository.findByIdForUpdate(walletId)
 				.orElseThrow(() -> new ResourceNotFoundException("Wallet not found: " + walletId));
-		return wallet.settleReservedFunds(scaledAmount);
+		BigDecimal balanceAfter = wallet.settleReservedFunds(scaledAmount);
+		publishBalanceChanged(wallet);
+		return balanceAfter;
 	}
 
 	@Override
@@ -211,6 +201,7 @@ public class WalletService implements WalletFacade {
 		Wallet wallet = walletRepository.findByIdForUpdate(walletId)
 				.orElseThrow(() -> new ResourceNotFoundException("Wallet not found: " + walletId));
 		wallet.releaseReservedFunds(scaledAmount);
+		publishBalanceChanged(wallet);
 	}
 
 	@Override
@@ -229,7 +220,6 @@ public class WalletService implements WalletFacade {
 				.sorted()
 				.toList();
 
-		// Single SELECT ... FOR UPDATE in ascending ID order to prevent deadlocks
 		List<Wallet> wallets = walletRepository.findAllByIdInForUpdate(sortedIds);
 
 		Wallet userWallet = wallets.stream()
@@ -243,8 +233,51 @@ public class WalletService implements WalletFacade {
 				.orElseThrow(() -> new ResourceNotFoundException("Escrow wallet not found: " + escrowWalletId));
 
 		BigDecimal userBalanceAfter = userWallet.settleReservedFunds(scaledAmount);
+		publishBalanceChanged(userWallet);
+
 		escrowWallet.credit(scaledAmount);
+		publishBalanceChanged(escrowWallet);
 
 		return new WalletPairBalanceResult(userBalanceAfter, escrowWallet.getBalance());
 	}
+
+	private void publishBalanceChanged(Wallet wallet) {
+		eventPublisher.publishEvent(new WalletBalanceChangedEvent(wallet.getUserId(), wallet.getCurrency()));
+	}
+
+	@Override
+	@Transactional(readOnly = true)
+	public Long getWalletIdByUserAndCurrency(Long userId, String currency) {
+		String normalizedCurrency = normalizeCurrency(currency);
+		return walletRepository.findIdAndStatusByUserIdAndCurrency(userId, normalizedCurrency)
+				.map(WalletRepository.WalletIdStatusView::getId)
+				.orElseThrow(() -> new ResourceNotFoundException("Wallet not found for currency: " + currency));
+	}
+
+	@Override
+	@Transactional(readOnly = true)
+	public Long getActiveWalletIdByUserAndCurrency(Long userId, String currency) {
+		String normalizedCurrency = normalizeCurrency(currency);
+		WalletRepository.WalletIdStatusView view = walletRepository
+				.findIdAndStatusByUserIdAndCurrency(userId, normalizedCurrency)
+				.orElseThrow(() -> new ResourceNotFoundException("Wallet not found for currency: " + currency));
+		if (view.getStatus() != WalletStatus.ACTIVE) {
+			throw new WalletNotActiveException("Wallet " + view.getId() + " is not ACTIVE (current: " + view.getStatus() + ")");
+		}
+		return view.getId();
+	}
+
+	@Override
+	@Transactional(readOnly = true)
+	public List<Long> getWalletIdsByUserId(Long userId) {
+		return walletRepository.findIdsByUserId(userId);
+	}
+
+	private String normalizeCurrency(String currency) {
+		if (currency == null || currency.isBlank()) {
+			throw new IllegalArgumentException("Currency must not be null or blank");
+		}
+		return currency.toUpperCase().trim();
+	}
+
 }

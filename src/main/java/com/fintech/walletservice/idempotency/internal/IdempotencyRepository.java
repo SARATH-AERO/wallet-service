@@ -75,4 +75,8 @@ interface IdempotencyRepository extends JpaRepository<IdempotencyKey, Idempotenc
 			@Param("key") String key,
 			@Param("lockToken") String lockToken
 	);
+
+	@Modifying
+	@Query(value = "DELETE FROM idempotency_keys WHERE expires_at < UTC_TIMESTAMP(6) LIMIT :batchSize", nativeQuery = true)
+	int deleteExpiredBatch(@Param("batchSize") int batchSize);
 }

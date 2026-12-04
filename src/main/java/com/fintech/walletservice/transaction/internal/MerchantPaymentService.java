@@ -3,6 +3,7 @@ package com.fintech.walletservice.transaction.internal;
 import com.fintech.walletservice.common.exception.InvalidTransactionStateException;
 import com.fintech.walletservice.common.exception.RefundExceedsRemainingAmountException;
 import com.fintech.walletservice.common.exception.ResourceNotFoundException;
+import com.fintech.walletservice.common.observability.WalletMetrics;
 import com.fintech.walletservice.common.util.MoneyUtils;
 import com.fintech.walletservice.idempotency.IdempotencyFacade;
 import com.fintech.walletservice.idempotency.IdempotencyFacade.IdempotencyResult;
@@ -14,6 +15,8 @@ import com.fintech.walletservice.transaction.api.dto.ReversalRequest;
 import com.fintech.walletservice.transaction.api.dto.TransactionResponse;
 import com.fintech.walletservice.user.UserFacade;
 import com.fintech.walletservice.wallet.WalletFacade;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
@@ -36,6 +39,9 @@ public class MerchantPaymentService {
 	private final IdempotencyFacade idempotencyFacade;
 	private final TransactionTemplate transactionTemplate;
 
+	private final WalletMetrics walletMetrics;
+
+	@Autowired
 	public MerchantPaymentService(
 			TransactionRepository transactionRepository,
 			UserFacade userFacade,
@@ -43,7 +49,8 @@ public class MerchantPaymentService {
 			WalletFacade walletFacade,
 			LedgerFacade ledgerFacade,
 			IdempotencyFacade idempotencyFacade,
-			TransactionTemplate transactionTemplate
+			TransactionTemplate transactionTemplate,
+			WalletMetrics walletMetrics
 	) {
 		this.transactionRepository = transactionRepository;
 		this.userFacade = userFacade;
@@ -52,6 +59,20 @@ public class MerchantPaymentService {
 		this.ledgerFacade = ledgerFacade;
 		this.idempotencyFacade = idempotencyFacade;
 		this.transactionTemplate = transactionTemplate;
+		this.walletMetrics = walletMetrics;
+	}
+
+	MerchantPaymentService(
+			TransactionRepository transactionRepository,
+			UserFacade userFacade,
+			MerchantFacade merchantFacade,
+			WalletFacade walletFacade,
+			LedgerFacade ledgerFacade,
+			IdempotencyFacade idempotencyFacade,
+			TransactionTemplate transactionTemplate
+	) {
+		this(transactionRepository, userFacade, merchantFacade, walletFacade, ledgerFacade,
+				idempotencyFacade, transactionTemplate, new WalletMetrics(new SimpleMeterRegistry()));
 	}
 
 	public IdempotencyResult<TransactionResponse> payMerchant(
@@ -75,7 +96,7 @@ public class MerchantPaymentService {
 		);
 
 		// 1. Inside payMerchant / executeMerchantPayment:
-		String trimmedKey = idempotencyKey.trim();
+		String trimmedKey = (idempotencyKey == null) ? "" : idempotencyKey.trim();
 		return idempotencyFacade.executeIdempotent(
 				customerUserId,
 				trimmedKey,
@@ -129,6 +150,8 @@ public class MerchantPaymentService {
 					request.currency()
 			);
 
+			walletMetrics.recordTransaction(savedTxn.getType().name(), savedTxn.getStatus().name());
+
 			TransactionResponse response = TransactionResponse.from(savedTxn);
 			idempotencyFacade.completeInCurrentTransaction(
 					customerUserId, idempotencyKey, HttpStatus.CREATED.value(), response
@@ -152,7 +175,8 @@ public class MerchantPaymentService {
 				new RefundIdempotencyPayload(normalizedRef, scaledAmount, normalizedReason);
 
 		// 2. Inside refundMerchantPayment / executePartialRefund:
-		String trimmedKey = idempotencyKey.trim();
+		String trimmedKey = (idempotencyKey == null) ? "" : idempotencyKey.trim();
+
 		return idempotencyFacade.executeIdempotent(
 				callerUserId,
 				trimmedKey,
@@ -230,6 +254,8 @@ public class MerchantPaymentService {
 					originalTxn.getCurrency()
 			);
 
+			walletMetrics.recordTransaction(savedRefundTxn.getType().name(), savedRefundTxn.getStatus().name());;
+
 			TransactionResponse response = TransactionResponse.from(savedRefundTxn);
 			idempotencyFacade.completeInCurrentTransaction(
 					callerUserId, idempotencyKey, HttpStatus.CREATED.value(), response
@@ -249,7 +275,7 @@ public class MerchantPaymentService {
 		ReversalIdempotencyPayload idempotencyPayload = new ReversalIdempotencyPayload(normalizedRef, reason);
 
 		// 3. Inside reverseP2PTransfer / executeP2PReversal:
-		String trimmedKey = idempotencyKey.trim();
+		String trimmedKey = (idempotencyKey == null) ? "" : idempotencyKey.trim();
 		return idempotencyFacade.executeIdempotent(
 				adminUserId,
 				trimmedKey,
@@ -313,6 +339,9 @@ public class MerchantPaymentService {
 					amount,
 					originalTxn.getCurrency()
 			);
+
+			walletMetrics.recordTransaction(savedReversalTxn.getType().name(), savedReversalTxn.getStatus().name());
+			walletMetrics.recordTransaction(originalTxn.getType().name(), originalTxn.getStatus().name());
 
 			TransactionResponse response = TransactionResponse.from(savedReversalTxn);
 			idempotencyFacade.completeInCurrentTransaction(

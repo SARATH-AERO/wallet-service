@@ -40,7 +40,7 @@ public class UserService implements UserFacade {
 	@Transactional(readOnly = true)
 	public Long getActiveUserIdByEmail(String email) {
 		String normalized = email.toLowerCase().trim();
-		User user = userRepository.findByEmail(normalized)
+		UserRepository.UserIdStatusView user = userRepository.findIdAndStatusByEmail(normalized)
 				.orElseThrow(() -> new ResourceNotFoundException("Receiver not found for email: " + normalized));
 		if (user.getStatus() != UserStatus.ACTIVE) {
 			throw new AccountBlockedException("Receiver account is " + user.getStatus());

@@ -126,4 +126,10 @@ public class Transaction {
 	public void markReversed() {
 		this.status = TransactionStatus.REVERSED;
 	}
+
+	public void attachExternalGatewayRefIfMissing(String externalGatewayRef) {
+		if (this.externalGatewayRef == null && externalGatewayRef != null && !externalGatewayRef.isBlank()) {
+			this.externalGatewayRef = externalGatewayRef.trim();
+		}
+	}
 }

@@ -2,7 +2,10 @@ package com.fintech.walletservice.idempotency.internal;
 
 import com.fintech.walletservice.common.exception.IdempotencyConflictException;
 import com.fintech.walletservice.common.exception.IdempotencyInProgressException;
+import com.fintech.walletservice.common.observability.WalletMetrics;
 import com.fintech.walletservice.idempotency.IdempotencyFacade;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -30,16 +33,28 @@ public class IdempotencyService implements IdempotencyFacade {
 	private final IdempotencyRepository idempotencyRepository;
 	private final ObjectMapper objectMapper;
 	private final TransactionTemplate requiresNewTx;
+	private final WalletMetrics walletMetrics;
+
+	@Autowired
+	public IdempotencyService(
+			IdempotencyRepository idempotencyRepository,
+			ObjectMapper objectMapper,
+			PlatformTransactionManager transactionManager,
+			WalletMetrics walletMetrics
+	) {
+		this.idempotencyRepository = idempotencyRepository;
+		this.objectMapper = objectMapper;
+		this.requiresNewTx = new TransactionTemplate(transactionManager);
+		this.requiresNewTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+		this.walletMetrics = walletMetrics;
+	}
 
 	public IdempotencyService(
 			IdempotencyRepository idempotencyRepository,
 			ObjectMapper objectMapper,
 			PlatformTransactionManager transactionManager
 	) {
-		this.idempotencyRepository = idempotencyRepository;
-		this.objectMapper = objectMapper;
-		this.requiresNewTx = new TransactionTemplate(transactionManager);
-		this.requiresNewTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+		this(idempotencyRepository, objectMapper, transactionManager, new WalletMetrics(new SimpleMeterRegistry()));
 	}
 
 	@Override
@@ -73,8 +88,6 @@ public class IdempotencyService implements IdempotencyFacade {
 		try {
 			T result = action.get();
 
-			// Multi-step flows (AddMoney / Withdrawal) finalize here after Step C;
-			// single-TX flows have already committed COMPLETED inside their own DB transaction.
 			if (!context.completedInCallerTx) {
 				String responseJson = serialize(result);
 				Integer updated = requiresNewTx.execute(status ->
@@ -83,6 +96,7 @@ public class IdempotencyService implements IdempotencyFacade {
 						)
 				);
 				if (updated == null || updated == 0) {
+					walletMetrics.incrementIdempotencyConflict();
 					throw new IdempotencyConflictException(
 							"Idempotency lease expired and was reclaimed by another request; verify transaction status"
 					);
@@ -91,8 +105,6 @@ public class IdempotencyService implements IdempotencyFacade {
 
 			return new IdempotencyResult<>(successHttpStatus, result);
 		} catch (RuntimeException ex) {
-			// Safe even if completeInCurrentTransaction ran: WHERE status = 'IN_PROGRESS' is a no-op if committed,
-			// and marks FAILED if the caller's transaction rolled back.
 			requiresNewTx.executeWithoutResult(status ->
 					idempotencyRepository.markFailedIfOwner(userId, trimmedKey, claimToken)
 			);
@@ -124,6 +136,7 @@ public class IdempotencyService implements IdempotencyFacade {
 				responseJson
 		);
 		if (updated == 0) {
+			walletMetrics.incrementIdempotencyConflict();
 			throw new IdempotencyConflictException(
 					"Idempotency lease expired and was reclaimed by another request; rolling back transaction"
 			);
@@ -152,10 +165,14 @@ public class IdempotencyService implements IdempotencyFacade {
 	) {
 		IdempotencyKey existing = requiresNewTx.execute(status ->
 				idempotencyRepository.findById(keyId)
-						.orElseThrow(() -> new IdempotencyInProgressException("Concurrent request in progress"))
+						.orElseThrow(() -> {
+							walletMetrics.incrementIdempotencyConflict();
+							return new IdempotencyInProgressException("Concurrent request in progress");
+						})
 		);
 
 		if (!existing.getRequestHash().equals(requestHash)) {
+			walletMetrics.incrementIdempotencyConflict();
 			throw new IdempotencyConflictException("Idempotency-Key was already used with a different request payload");
 		}
 
@@ -183,9 +200,11 @@ public class IdempotencyService implements IdempotencyFacade {
 					return null;
 				}
 			}
+			walletMetrics.incrementIdempotencyConflict();
 			throw new IdempotencyInProgressException("A request with this Idempotency-Key is currently being processed");
 		}
 
+		walletMetrics.incrementIdempotencyConflict();
 		throw new IdempotencyConflictException("Previous request with this Idempotency-Key failed; generate a new key to retry");
 	}
 

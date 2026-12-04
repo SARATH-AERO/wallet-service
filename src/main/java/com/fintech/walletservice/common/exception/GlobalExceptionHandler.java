@@ -128,17 +128,13 @@ public class GlobalExceptionHandler {
 			Exception ex,
 			HttpServletRequest request
 	) {
-		// 1. Log the full stack trace server-side (passing 'ex' as the last argument prints the full stack trace)
 		log.error("Unhandled exception occurred on {} {}", request.getMethod(), request.getRequestURI(), ex);
 
-		// 2. Return a sanitized 500 response without leaking ex.getMessage() or SQL/stack details
-		ApiErrorResponse errorResponse = new ApiErrorResponse(
-				Instant.now(),
+		ApiErrorResponse errorResponse = ApiErrorResponse.of(
 				HttpStatus.INTERNAL_SERVER_ERROR.value(),
 				HttpStatus.INTERNAL_SERVER_ERROR.getReasonPhrase(),
 				"An unexpected internal error occurred. Please try again later.",
-				request.getRequestURI(),
-				null
+				request.getRequestURI()
 		);
 
 		return ResponseEntity

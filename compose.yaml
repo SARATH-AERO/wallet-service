@@ -3,11 +3,23 @@ services:
     image: mysql:8.0
     environment:
       MYSQL_DATABASE: wallet_db
-      MYSQL_ROOT_PASSWORD: rootpass
+      MYSQL_USER: wallet_user
+      MYSQL_PASSWORD: wallet_password
+      MYSQL_ROOT_PASSWORD: root_password
     ports:
-      - "3307:3306"
-    volumes:
-      - mysql_data:/var/lib/mysql
+      - "3306"
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-proot_password"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
-volumes:
-  mysql_data:
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10

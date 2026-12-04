@@ -2,6 +2,7 @@ package com.fintech.walletservice.transaction.internal;
 
 import com.fintech.walletservice.common.exception.ResourceNotFoundException;
 import com.fintech.walletservice.common.exception.TransactionNotReadyException;
+import com.fintech.walletservice.common.observability.WalletMetrics;
 import com.fintech.walletservice.common.util.MoneyUtils;
 import com.fintech.walletservice.idempotency.IdempotencyFacade;
 import com.fintech.walletservice.idempotency.IdempotencyFacade.IdempotencyResult;
@@ -11,8 +12,10 @@ import com.fintech.walletservice.transaction.api.dto.TransactionResponse;
 import com.fintech.walletservice.transaction.api.dto.WithdrawalRequest;
 import com.fintech.walletservice.user.UserFacade;
 import com.fintech.walletservice.wallet.WalletFacade;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -38,6 +41,9 @@ public class WithdrawalService {
 	private final SimulatedPaymentGatewayClient gatewayClient;
 	private final TransactionTemplate transactionTemplate;
 
+	private final WalletMetrics walletMetrics;
+
+	@Autowired
 	public WithdrawalService(
 			TransactionRepository transactionRepository,
 			UserFacade userFacade,
@@ -45,7 +51,8 @@ public class WithdrawalService {
 			LedgerFacade ledgerFacade,
 			IdempotencyFacade idempotencyFacade,
 			SimulatedPaymentGatewayClient gatewayClient,
-			TransactionTemplate transactionTemplate
+			TransactionTemplate transactionTemplate,
+			WalletMetrics walletMetrics
 	) {
 		this.transactionRepository = transactionRepository;
 		this.userFacade = userFacade;
@@ -54,6 +61,20 @@ public class WithdrawalService {
 		this.idempotencyFacade = idempotencyFacade;
 		this.gatewayClient = gatewayClient;
 		this.transactionTemplate = transactionTemplate;
+		this.walletMetrics = walletMetrics;
+	}
+
+	WithdrawalService(
+			TransactionRepository transactionRepository,
+			UserFacade userFacade,
+			WalletFacade walletFacade,
+			LedgerFacade ledgerFacade,
+			IdempotencyFacade idempotencyFacade,
+			SimulatedPaymentGatewayClient gatewayClient,
+			TransactionTemplate transactionTemplate
+	) {
+		this(transactionRepository, userFacade, walletFacade, ledgerFacade, idempotencyFacade,
+				gatewayClient, transactionTemplate, new WalletMetrics(new SimpleMeterRegistry()));
 	}
 
 	public IdempotencyResult<TransactionResponse> initiateWithdrawal(
@@ -76,7 +97,7 @@ public class WithdrawalService {
 				request.bankAccountRef().trim()
 		);
 
-		String trimmedKey = idempotencyKey.trim();
+		String trimmedKey = (idempotencyKey == null) ? "" : idempotencyKey.trim();
 		return idempotencyFacade.executeIdempotent(
 				userId,
 				trimmedKey,
@@ -167,14 +188,17 @@ public class WithdrawalService {
 
 			if (finalResult.accepted()) {
 				txn.markPending(finalResult.externalGatewayRef());
+				return transactionRepository.save(txn);
 			} else {
 				String reason = finalResult.failureReason() != null
 						? finalResult.failureReason()
 						: "Gateway rejected payout request";
 				txn.markFailed(reason);
 				walletFacade.releaseReservedFunds(txn.getSourceWalletId(), txn.getAmount());
+				Transaction saved = transactionRepository.save(txn);
+				walletMetrics.recordTransaction(saved.getType().name(), saved.getStatus().name());
+				return saved;
 			}
-			return transactionRepository.save(txn);
 		});
 
 		return TransactionResponse.from(updatedTxn);
@@ -239,5 +263,6 @@ public class WithdrawalService {
 		}
 
 		transactionRepository.save(txn);
+		walletMetrics.recordTransaction(txn.getType().name(), txn.getStatus().name());
 	}
 }

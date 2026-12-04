@@ -1,5 +1,7 @@
 package com.fintech.walletservice.common.security;
 
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 import org.springframework.security.web.SecurityFilterChain;
 
 import com.nimbusds.jose.jwk.source.ImmutableSecret;
@@ -25,32 +27,48 @@ import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 
+
 @Configuration
 @EnableWebSecurity
 @EnableMethodSecurity
 public class SecurityConfig {
 
 	private final JwtProperties jwtProperties;
+	private final Environment environment;
 
-	public SecurityConfig(JwtProperties jwtProperties) {
+	public SecurityConfig(JwtProperties jwtProperties, Environment environment) {
 		this.jwtProperties = jwtProperties;
+		this.environment = environment;
 	}
 
 	@Bean
-	public SecurityFilterChain securityFilterChain(HttpSecurity http) {
+	public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+		boolean isDevOrLocal = environment.acceptsProfiles( Profiles.of("dev", "local", "default"));
+
 		return http
 				.csrf(AbstractHttpConfigurer::disable)
 				.sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
-				.authorizeHttpRequests(auth -> auth
-						.requestMatchers(
-								"/api/v1/auth/register",
-								"/api/v1/auth/login",
-								"/api/v1/webhooks/payment-gateway"
-						).permitAll()
-						.requestMatchers("/api/v1/admin/**").hasRole("ADMIN")
-						.anyRequest().authenticated()
-				)
-				// Enables automatic Bearer JWT verification on every protected request
+				.authorizeHttpRequests(auth -> {
+					auth.requestMatchers(
+							"/api/v1/auth/register",
+							"/api/v1/auth/login",
+							"/api/v1/webhooks/payment-gateway",
+							"/actuator/health",
+							"/actuator/info",
+							"/actuator/prometheus"
+					).permitAll();
+
+					if (isDevOrLocal) {
+						auth.requestMatchers(
+								"/v3/api-docs/**",
+								"/swagger-ui/**",
+								"/swagger-ui.html"
+						).permitAll();
+					}
+
+					auth.requestMatchers("/api/v1/admin/**").hasRole("ADMIN")
+							.anyRequest().authenticated();
+				})
 				.oauth2ResourceServer(oauth2 -> oauth2
 						.jwt(jwt -> jwt.jwtAuthenticationConverter(jwtAuthenticationConverter()))
 				)

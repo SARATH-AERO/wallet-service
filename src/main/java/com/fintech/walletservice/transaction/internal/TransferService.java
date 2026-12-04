@@ -1,5 +1,6 @@
 package com.fintech.walletservice.transaction.internal;
 
+import com.fintech.walletservice.common.observability.WalletMetrics;
 import com.fintech.walletservice.common.util.MoneyUtils;
 import com.fintech.walletservice.idempotency.IdempotencyFacade;
 import com.fintech.walletservice.idempotency.IdempotencyFacade.IdempotencyResult;
@@ -8,7 +9,10 @@ import com.fintech.walletservice.transaction.api.dto.TransactionResponse;
 import com.fintech.walletservice.transaction.api.dto.TransferRequest;
 import com.fintech.walletservice.user.UserFacade;
 import com.fintech.walletservice.wallet.WalletFacade;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -17,6 +21,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -33,13 +39,17 @@ public class TransferService {
 	private final IdempotencyFacade idempotencyFacade;
 	private final TransactionTemplate transactionTemplate;
 
+	private final WalletMetrics walletMetrics;
+
+	@Autowired
 	public TransferService(
 			TransactionRepository transactionRepository,
 			UserFacade userFacade,
 			WalletFacade walletFacade,
 			LedgerFacade ledgerFacade,
 			IdempotencyFacade idempotencyFacade,
-			TransactionTemplate transactionTemplate
+			TransactionTemplate transactionTemplate,
+			WalletMetrics walletMetrics
 	) {
 		this.transactionRepository = transactionRepository;
 		this.userFacade = userFacade;
@@ -47,6 +57,19 @@ public class TransferService {
 		this.ledgerFacade = ledgerFacade;
 		this.idempotencyFacade = idempotencyFacade;
 		this.transactionTemplate = transactionTemplate;
+		this.walletMetrics = walletMetrics;
+	}
+
+	TransferService(
+			TransactionRepository transactionRepository,
+			UserFacade userFacade,
+			WalletFacade walletFacade,
+			LedgerFacade ledgerFacade,
+			IdempotencyFacade idempotencyFacade,
+			TransactionTemplate transactionTemplate
+	) {
+		this(transactionRepository, userFacade, walletFacade, ledgerFacade, idempotencyFacade,
+				transactionTemplate, new WalletMetrics(new SimpleMeterRegistry()));
 	}
 
 	public IdempotencyResult<TransactionResponse> transfer(
@@ -69,7 +92,7 @@ public class TransferService {
 				currency
 		);
 
-		String trimmedKey = idempotencyKey.trim();
+		String trimmedKey = (idempotencyKey == null) ? "" : idempotencyKey.trim();
 		return idempotencyFacade.executeIdempotent(
 				senderUserId,
 				trimmedKey,
@@ -118,6 +141,8 @@ public class TransferService {
 					request.currency()
 			);
 
+			walletMetrics.recordTransaction(TransactionType.P2P_TRANSFER.name(), TransactionStatus.SUCCESS.name());
+
 			TransactionResponse response = TransactionResponse.from(savedTxn);
 			idempotencyFacade.completeInCurrentTransaction(
 					senderUserId, idempotencyKey, HttpStatus.CREATED.value(), response
@@ -139,7 +164,17 @@ public class TransferService {
 		if (walletIds.isEmpty()) {
 			return Page.empty(pageable);
 		}
-		return transactionRepository.findHistoryForWallets(walletIds, type, status, from, to, pageable)
-				.map(TransactionResponse::from);
+		Pageable unsortedPage = PageRequest.of(pageable.getPageNumber(), pageable.getPageSize());
+		LocalDateTime fromUtc = (from != null) ? LocalDateTime.ofInstant(from, ZoneOffset.UTC) : null;
+		LocalDateTime toUtc = (to != null) ? LocalDateTime.ofInstant(to, ZoneOffset.UTC) : null;
+
+		return transactionRepository.findHistoryForWallets(
+				walletIds,
+				type != null ? type.name() : null,
+				status != null ? status.name() : null,
+				fromUtc,
+				toUtc,
+				unsortedPage
+		).map(TransactionResponse::from);
 	}
 }

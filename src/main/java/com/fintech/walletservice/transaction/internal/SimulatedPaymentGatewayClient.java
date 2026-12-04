@@ -12,6 +12,7 @@ public class SimulatedPaymentGatewayClient {
 
 	private final ConcurrentMap<String, GatewayInitResult> chargeResultsByRef = new ConcurrentHashMap<>();
 	private final ConcurrentMap<String, GatewayInitResult> payoutResultsByRef = new ConcurrentHashMap<>();
+	private final ConcurrentMap<String, GatewayStatusResult> statusOverridesByRef = new ConcurrentHashMap<>();
 
 	public GatewayInitResult initiateCharge(String referenceId, BigDecimal amount, String currency) {
 		return chargeResultsByRef.computeIfAbsent(referenceId, ref -> {
@@ -20,11 +21,6 @@ public class SimulatedPaymentGatewayClient {
 		});
 	}
 
-	/**
-	 * Simulates initiating a bank payout with an external payment gateway.
-	 * Deduplicates by referenceId so crash-recovery retries return the original gateway reference
-	 * instead of initiating a duplicate bank payout.
-	 */
 	public GatewayInitResult initiatePayout(
 			String referenceId,
 			BigDecimal amount,
@@ -37,8 +33,63 @@ public class SimulatedPaymentGatewayClient {
 		});
 	}
 
+	/**
+	 * Queries the payment gateway by our internal referenceId to resolve stuck INITIATED or PENDING transactions.
+	 */
+	public GatewayStatusResult getTransactionStatus(String referenceId) {
+		GatewayStatusResult override = statusOverridesByRef.get(referenceId);
+		if (override != null) {
+			return override;
+		}
+
+		GatewayInitResult init = chargeResultsByRef.get(referenceId);
+		if (init == null) {
+			init = payoutResultsByRef.get(referenceId);
+		}
+		if (init != null) {
+			if (init.accepted()) {
+				return new GatewayStatusResult(GatewayTransactionStatus.PENDING, init.externalGatewayRef(), null);
+			}
+			return new GatewayStatusResult(GatewayTransactionStatus.FAILED, init.externalGatewayRef(), init.failureReason());
+		}
+
+		return new GatewayStatusResult(
+				GatewayTransactionStatus.NOT_FOUND,
+				null,
+				"Transaction not found at payment gateway"
+		);
+	}
+
+	public void stubTransactionStatus(
+			String referenceId,
+			GatewayTransactionStatus status,
+			String externalGatewayRef,
+			String failureReason
+	) {
+		statusOverridesByRef.put(referenceId, new GatewayStatusResult(status, externalGatewayRef, failureReason));
+	}
+
+	public void clearStubs() {
+		statusOverridesByRef.clear();
+		chargeResultsByRef.clear();
+		payoutResultsByRef.clear();
+	}
+
+	public enum GatewayTransactionStatus {
+		SUCCESS,
+		FAILED,
+		PENDING,
+		NOT_FOUND
+	}
+
 	public record GatewayInitResult(
 			boolean accepted,
+			String externalGatewayRef,
+			String failureReason
+	) {}
+
+	public record GatewayStatusResult(
+			GatewayTransactionStatus status,
 			String externalGatewayRef,
 			String failureReason
 	) {}
