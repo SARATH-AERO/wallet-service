@@ -1,24 +1,24 @@
 services:
   mysql:
-    image: mysql:8.4
+    image: mysql:8.0
     container_name: wallet-mysql
     environment:
       MYSQL_DATABASE: wallet_db
       MYSQL_USER: wallet_user
-      MYSQL_PASSWORD: wallet_pass
+      MYSQL_PASSWORD: wallet_password
       MYSQL_ROOT_PASSWORD: root_password
     ports:
-      - "3306:3306"
-    volumes:
-      - mysql_data:/var/lib/mysql
+      - "3307:3306"
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-proot_password"]
       interval: 5s
       timeout: 5s
-      retries: 15
+      retries: 10
+    volumes:
+      - mysql_data:/var/lib/mysql
 
   redis:
-    image: redis:7.4-alpine
+    image: redis:7-alpine
     container_name: wallet-redis
     ports:
       - "6379:6379"
@@ -29,34 +29,22 @@ services:
       retries: 10
 
   wallet-service:
-    profiles: ["full-stack"]
-    build:
-      context: .
-      dockerfile: Dockerfile
-    container_name: wallet-service-app
+    build: .
+    container_name: wallet-service
     ports:
       - "8080:8080"
     environment:
-      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
       SPRING_DOCKER_COMPOSE_ENABLED: "false"
-      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/wallet_db?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/wallet_db?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
       SPRING_DATASOURCE_USERNAME: wallet_user
-      SPRING_DATASOURCE_PASSWORD: wallet_pass
+      SPRING_DATASOURCE_PASSWORD: wallet_password
       SPRING_DATA_REDIS_HOST: redis
       SPRING_DATA_REDIS_PORT: 6379
-      JWT_SECRET: ${JWT_SECRET:-9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a1f0e9d8c7b6a5f4e3d2c1b0a9f8e}
-      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-local-dev-webhook-secret-change-in-prod}
     depends_on:
       mysql:
         condition: service_healthy
       redis:
         condition: service_healthy
-    healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/actuator/health | grep -q UP || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-      start_period: 25s
 
 volumes:
   mysql_data:
