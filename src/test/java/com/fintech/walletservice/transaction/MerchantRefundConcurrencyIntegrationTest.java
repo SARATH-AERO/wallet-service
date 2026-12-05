@@ -1,5 +1,6 @@
 package com.fintech.walletservice.transaction;
 
+import com.fintech.walletservice.AbstractIntegrationTest;
 import com.fintech.walletservice.common.exception.RefundExceedsRemainingAmountException;
 import com.fintech.walletservice.idempotency.IdempotencyFacade.IdempotencyResult;
 import com.fintech.walletservice.merchant.api.dto.MerchantResponse;
@@ -26,7 +27,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.*;
 
 @SpringBootTest
-class MerchantRefundConcurrencyIntegrationTest {
+class MerchantRefundConcurrencyIntegrationTest extends AbstractIntegrationTest {
 
 	@Autowired
 	private AuthService authService;

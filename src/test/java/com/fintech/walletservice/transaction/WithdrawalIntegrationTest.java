@@ -1,5 +1,6 @@
 package com.fintech.walletservice.transaction;
 
+import com.fintech.walletservice.AbstractIntegrationTest;
 import com.fintech.walletservice.common.exception.InsufficientBalanceException;
 import com.fintech.walletservice.idempotency.IdempotencyFacade.IdempotencyResult;
 import com.fintech.walletservice.transaction.api.dto.*;
@@ -25,7 +26,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.*;
 
 @SpringBootTest
-class WithdrawalIntegrationTest {
+class WithdrawalIntegrationTest extends AbstractIntegrationTest {
 
 	@Autowired
 	private AuthService authService;

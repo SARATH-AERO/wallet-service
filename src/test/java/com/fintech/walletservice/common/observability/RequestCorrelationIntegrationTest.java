@@ -1,5 +1,6 @@
 package com.fintech.walletservice.common.observability;
 
+import com.fintech.walletservice.AbstractIntegrationTest;
 import com.fintech.walletservice.common.security.JwtTokenService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -11,17 +12,23 @@ import org.springframework.test.web.servlet.MvcResult;
 
 import java.util.List;
 
-import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.emptyOrNullString;
-import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-@SpringBootTest
+@SpringBootTest(properties = {
+		"spring.docker.compose.enabled=false",
+		"spring.docker.compose.skip.in-tests=true",
+		"app.reconciliation.initial-delay-ms=3600000",
+		"app.reconciliation.fixed-delay-ms=3600000",
+		"app.idempotency.cleanup-initial-delay-ms=3600000"
+})
 @AutoConfigureMockMvc
-class RequestCorrelationIntegrationTest {
+class RequestCorrelationIntegrationTest extends AbstractIntegrationTest {
 
 	@Autowired
 	private MockMvc mockMvc;
@@ -59,6 +66,6 @@ class RequestCorrelationIntegrationTest {
 		String generatedHeader = result.getResponse().getHeader("X-Request-Id");
 		assertNotNull(generatedHeader);
 		String body = result.getResponse().getContentAsString();
-		assertEquals(true, body.contains("\"traceId\":\"" + generatedHeader + "\""));
+		assertTrue(body.contains("\"traceId\":\"" + generatedHeader + "\""));
 	}
 }

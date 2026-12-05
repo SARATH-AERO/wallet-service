@@ -1,5 +1,6 @@
 package com.fintech.walletservice.transaction;
 
+import com.fintech.walletservice.AbstractIntegrationTest;
 import com.fintech.walletservice.common.exception.IdempotencyConflictException;
 import com.fintech.walletservice.common.exception.IdempotencyInProgressException;
 import com.fintech.walletservice.common.exception.InsufficientBalanceException;
@@ -26,7 +27,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.*;
 
 @SpringBootTest
-class P2PTransferIntegrationTest {
+class P2PTransferIntegrationTest extends AbstractIntegrationTest {
 
 	@Autowired
 	private AuthService authService;

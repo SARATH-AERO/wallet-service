@@ -64,7 +64,6 @@ public class AddMoneyService {
 		this.walletMetrics = walletMetrics;
 	}
 
-	// Preserves 5-arg constructor for unit tests
 	AddMoneyService(
 			TransactionRepository transactionRepository,
 			WalletFacade walletFacade,
@@ -170,26 +169,30 @@ public class AddMoneyService {
 			return TransactionResponse.from(initiatedTxn);
 		}
 
-		// Step C: Lock row and update transaction status in a second short DB transaction
+		// Step C: Lock row, update status, and finalize idempotency lease atomically
 		SimulatedPaymentGatewayClient.GatewayInitResult finalResult = gatewayResult;
-		Transaction updatedTxn = transactionTemplate.execute(status -> {
+		return transactionTemplate.execute(status -> {
 			Transaction txn = transactionRepository.findByIdForUpdate(initiatedTxn.getId())
 					.orElseThrow(() -> new IllegalStateException("Transaction not found: " + initiatedTxn.getId()));
 
-			if (txn.getStatus() != TransactionStatus.INITIATED) {
-				return txn;
+			if (txn.getStatus() == TransactionStatus.INITIATED) {
+				if (finalResult.accepted()) {
+					txn.markPending(finalResult.externalGatewayRef());
+				} else {
+					txn.markFailed(finalResult.failureReason() != null ? finalResult.failureReason() : "Gateway rejected request");
+					walletMetrics.recordTransaction(txn.getType().name(), txn.getStatus().name());
+				}
+				txn = transactionRepository.save(txn);
 			}
 
-			if (finalResult.accepted()) {
-				txn.markPending(finalResult.externalGatewayRef());
-			} else {
-				txn.markFailed(finalResult.failureReason() != null ? finalResult.failureReason() : "Gateway rejected request");
-				walletMetrics.recordTransaction(txn.getType().name(), txn.getStatus().name());
+			TransactionResponse response = TransactionResponse.from(txn);
+			if (idempotencyFacade != null && normalizedKey != null) {
+				idempotencyFacade.completeInCurrentTransaction(
+						userId, normalizedKey, HttpStatus.ACCEPTED.value(), response
+				);
 			}
-			return transactionRepository.save(txn);
+			return response;
 		});
-
-		return TransactionResponse.from(updatedTxn);
 	}
 
 	@Transactional

@@ -1,5 +1,6 @@
 package com.fintech.walletservice.wallet;
 
+import com.fintech.walletservice.AbstractIntegrationTest;
 import com.fintech.walletservice.common.cache.RedisCacheConfig;
 import com.fintech.walletservice.common.exception.InsufficientBalanceException;
 import com.fintech.walletservice.transaction.api.dto.AddMoneyRequest;
@@ -28,7 +29,7 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
 
 @SpringBootTest
-class WalletCacheEvictionIntegrationTest {
+class WalletCacheEvictionIntegrationTest extends AbstractIntegrationTest {
 
 	@Autowired
 	private AuthService authService;

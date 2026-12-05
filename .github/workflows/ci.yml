@@ -1,0 +1,33 @@
+name: CI Build & Invariant Verification
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  verify:
+    name: Build, Unit & Integration Tests (mvn verify)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: 'maven'
+
+      - name: Run full verification suite (Unit + Integration + Flyway + Ledger Audit)
+        env:
+          SPRING_DOCKER_COMPOSE_ENABLED: "true"
+          SPRING_DOCKER_COMPOSE_SKIP_IN_TESTS: "false"
+          SPRING_DOCKER_COMPOSE_STOP_COMMAND: "down"
+        run: mvn -B verify
+
+      - name: Verify Docker image builds cleanly
+        run: docker build -t wallet-service:ci-check .

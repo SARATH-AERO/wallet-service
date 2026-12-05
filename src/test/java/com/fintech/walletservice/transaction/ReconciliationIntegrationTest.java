@@ -1,5 +1,6 @@
 package com.fintech.walletservice.transaction;
 
+import com.fintech.walletservice.AbstractIntegrationTest;
 import com.fintech.walletservice.common.cache.RedisCacheConfig;
 import com.fintech.walletservice.common.observability.WalletMetrics;
 import com.fintech.walletservice.transaction.api.dto.AddMoneyRequest;
@@ -42,7 +43,7 @@ import static org.junit.jupiter.api.Assertions.*;
 		"app.reconciliation.fixed-delay-ms=3600000",
 		"app.idempotency.cleanup-initial-delay-ms=3600000"
 })
-class ReconciliationIntegrationTest {
+class ReconciliationIntegrationTest extends AbstractIntegrationTest {
 
 	@Autowired
 	private AuthService authService;

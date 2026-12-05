@@ -40,7 +40,6 @@ public class WithdrawalService {
 	private final IdempotencyFacade idempotencyFacade;
 	private final SimulatedPaymentGatewayClient gatewayClient;
 	private final TransactionTemplate transactionTemplate;
-
 	private final WalletMetrics walletMetrics;
 
 	@Autowired
@@ -108,13 +107,6 @@ public class WithdrawalService {
 		);
 	}
 
-	/**
-	 * 3-Step Transaction Boundary Split:
-	 * Step A (DB Tx): Validate active user/wallet, reserve funds, save Transaction (INITIATED).
-	 * Step B (No Tx): Call external payment gateway using referenceId as idempotency key.
-	 * Step C (DB Tx): Lock row; on accepted -> PENDING; on sync rejection -> FAILED + release funds;
-	 *                 on timeout -> leave INITIATED with funds reserved for Slice 6 reconciliation.
-	 */
 	private TransactionResponse executeWithdrawal(Long userId, String idempotencyKey, WithdrawalRequest request) {
 		String generatedRef = "TXN_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16).toUpperCase();
 
@@ -150,7 +142,6 @@ public class WithdrawalService {
 			return transactionRepository.save(txn);
 		});
 
-		// If recovered row already progressed past INITIATED, return it directly without re-calling gateway
 		if (initiatedTxn.getStatus() != TransactionStatus.INITIATED) {
 			return TransactionResponse.from(initiatedTxn);
 		}
@@ -176,37 +167,37 @@ public class WithdrawalService {
 			return TransactionResponse.from(initiatedTxn);
 		}
 
-		// Step C: Apply definitive gateway response in a second short DB transaction
+		// Step C: Apply definitive gateway response and finalize idempotency lease atomically
 		SimulatedPaymentGatewayClient.GatewayInitResult finalResult = gatewayResult;
-		Transaction updatedTxn = transactionTemplate.execute(status -> {
+		return transactionTemplate.execute(status -> {
 			Transaction txn = transactionRepository.findByIdForUpdate(initiatedTxn.getId())
 					.orElseThrow(() -> new IllegalStateException("Transaction not found: " + initiatedTxn.getId()));
 
-			if (txn.getStatus() != TransactionStatus.INITIATED) {
-				return txn;
+			if (txn.getStatus() == TransactionStatus.INITIATED) {
+				if (finalResult.accepted()) {
+					txn.markPending(finalResult.externalGatewayRef());
+					txn = transactionRepository.save(txn);
+				} else {
+					String reason = finalResult.failureReason() != null
+							? finalResult.failureReason()
+							: "Gateway rejected payout request";
+					txn.markFailed(reason);
+					walletFacade.releaseReservedFunds(txn.getSourceWalletId(), txn.getAmount());
+					txn = transactionRepository.save(txn);
+					walletMetrics.recordTransaction(txn.getType().name(), txn.getStatus().name());
+				}
 			}
 
-			if (finalResult.accepted()) {
-				txn.markPending(finalResult.externalGatewayRef());
-				return transactionRepository.save(txn);
-			} else {
-				String reason = finalResult.failureReason() != null
-						? finalResult.failureReason()
-						: "Gateway rejected payout request";
-				txn.markFailed(reason);
-				walletFacade.releaseReservedFunds(txn.getSourceWalletId(), txn.getAmount());
-				Transaction saved = transactionRepository.save(txn);
-				walletMetrics.recordTransaction(saved.getType().name(), saved.getStatus().name());
-				return saved;
+			TransactionResponse response = TransactionResponse.from(txn);
+			if (idempotencyFacade != null && idempotencyKey != null) {
+				idempotencyFacade.completeInCurrentTransaction(
+						userId, idempotencyKey, HttpStatus.ACCEPTED.value(), response
+				);
 			}
+			return response;
 		});
-
-		return TransactionResponse.from(updatedTxn);
 	}
 
-	/**
-	 * Direct entry point for withdrawal callbacks (acquires FOR UPDATE lock).
-	 */
 	@Transactional
 	public void handleGatewayCallback(GatewayWebhookRequest request) {
 		Transaction txn = transactionRepository.findByExternalGatewayRefForUpdate(request.externalGatewayRef())
@@ -216,9 +207,6 @@ public class WithdrawalService {
 		processGatewayCallback(txn, request);
 	}
 
-	/**
-	 * Processes an already-locked WITHDRAWAL transaction inside an active DB transaction.
-	 */
 	@Transactional(propagation = Propagation.MANDATORY)
 	void processGatewayCallback(Transaction txn, GatewayWebhookRequest request) {
 		if (txn.getStatus() == TransactionStatus.INITIATED) {
@@ -226,11 +214,6 @@ public class WithdrawalService {
 					"Transaction " + txn.getReferenceId() + " is still initializing; retry webhook"
 			);
 		}
-		/**
-		 * Idempotency guard (FR-22): only PENDING withdrawals can settle or release
-		 * 		 Since we already ruled out `INITIATED` in the first check, reaching this line with `status != PENDING` means the transaction is already in a **final/terminal state** (`SUCCESS`, `FAILED`, or `REVERSED`).
-		 * 		Idempotency: Ensuring that receiving the exact same webhook event multiple times produces the same final state as receiving it once—without processing the money twice.
- 		 */
 
 		if (txn.getStatus() != TransactionStatus.PENDING) {
 			return;
