@@ -27,7 +27,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 		"app.reconciliation.fixed-delay-ms=3600000",
 		"app.idempotency.cleanup-initial-delay-ms=3600000"
 })
-@AutoConfigureMockMvc
 class RequestCorrelationIntegrationTest extends AbstractIntegrationTest {
 
 	@Autowired
