@@ -1,10 +1,13 @@
 package com.fintech.walletservice.user.api;
 
+import com.fintech.walletservice.common.exception.ApiErrorResponse;
 import com.fintech.walletservice.user.api.dto.AuthResponse;
 import com.fintech.walletservice.user.api.dto.LoginRequest;
 import com.fintech.walletservice.user.api.dto.RegisterRequest;
 import com.fintech.walletservice.user.internal.AuthService;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -29,6 +32,8 @@ public class AuthController {
 			description = "Creates an ACTIVE user with ROLE_USER, provisions a default INR wallet, and returns a Bearer JWT."
 	)
 	@ApiResponse(responseCode = "201", description = "User registered and default INR wallet created")
+	@ApiResponse(responseCode = "409", description = "Email or mobile number already registered",
+			content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.class)))
 	public ResponseEntity<AuthResponse> register(@Valid @RequestBody RegisterRequest request) {
 		return ResponseEntity.status(HttpStatus.CREATED).body(authService.register(request));
 	}
@@ -39,6 +44,10 @@ public class AuthController {
 			description = "Validates email and password and returns a signed HS256 Bearer JWT."
 	)
 	@ApiResponse(responseCode = "200", description = "Authentication successful")
+	@ApiResponse(responseCode = "401", description = "Invalid email or password",
+			content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.class)))
+	@ApiResponse(responseCode = "403", description = "User account is BLOCKED or CLOSED",
+			content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.class)))
 	public ResponseEntity<AuthResponse> login(@Valid @RequestBody LoginRequest request) {
 		return ResponseEntity.ok(authService.login(request));
 	}

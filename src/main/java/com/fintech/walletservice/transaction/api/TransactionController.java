@@ -1,6 +1,7 @@
 package com.fintech.walletservice.transaction.api;
 
 import com.fintech.walletservice.common.config.OpenApiConfig;
+import com.fintech.walletservice.common.exception.ApiErrorResponse;
 import com.fintech.walletservice.idempotency.IdempotencyFacade.IdempotencyResult;
 import com.fintech.walletservice.transaction.api.dto.AddMoneyRequest;
 import com.fintech.walletservice.transaction.api.dto.TransactionResponse;
@@ -12,6 +13,8 @@ import com.fintech.walletservice.transaction.internal.TransferService;
 import com.fintech.walletservice.transaction.internal.WithdrawalService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -54,6 +57,12 @@ public class TransactionController {
 			description = "Creates an ADD_MONEY transaction and initiates a payment gateway charge. Final settlement occurs asynchronously via gateway webhook."
 	)
 	@ApiResponse(responseCode = "202", description = "Deposit initiated (PENDING or INITIATED if gateway timed out)")
+	@ApiResponse(responseCode = "404", description = "User or wallet not found",
+			content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.class)))
+	@ApiResponse(responseCode = "409", description = "Duplicate request in flight or DB lock contention",
+			content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.class)))
+	@ApiResponse(responseCode = "422", description = "Idempotency-Key reused with a different request payload",
+			content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.class)))
 	public ResponseEntity<TransactionResponse> initiateAddMoney(
 			@AuthenticationPrincipal Jwt jwt,
 			@Parameter(description = "Unique client idempotency key (1–64 chars)", required = true, example = "add-money-9a8b7c6d")
@@ -72,6 +81,8 @@ public class TransactionController {
 			description = "Retrieves details and current lifecycle status for a transaction owned by the caller."
 	)
 	@ApiResponse(responseCode = "200", description = "Transaction details")
+	@ApiResponse(responseCode = "404", description = "Transaction not found for the given referenceId",
+			content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.class)))
 	public ResponseEntity<TransactionResponse> getTransactionStatus(
 			@AuthenticationPrincipal Jwt jwt,
 			@Parameter(description = "Internal transaction reference ID", example = "TXN_A1B2C3D4E5F60718")
@@ -105,6 +116,12 @@ public class TransactionController {
 			description = "Reserves funds in blockedAmount immediately and initiates an external payout. Settles or releases funds upon gateway webhook."
 	)
 	@ApiResponse(responseCode = "202", description = "Withdrawal accepted (PENDING, INITIATED on timeout, or FAILED on immediate gateway rejection)")
+	@ApiResponse(responseCode = "404", description = "User or wallet not found",
+			content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.class)))
+	@ApiResponse(responseCode = "409", description = "Duplicate request in flight or DB lock contention",
+			content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.class)))
+	@ApiResponse(responseCode = "422", description = "Insufficient available balance or Idempotency-Key payload mismatch",
+			content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiErrorResponse.class)))
 	public ResponseEntity<TransactionResponse> initiateWithdrawal(
 			@AuthenticationPrincipal Jwt jwt,
 			@Parameter(description = "Unique client idempotency key (1–64 chars)", required = true, example = "wd-11223344")

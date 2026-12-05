@@ -53,7 +53,6 @@ public class OpenApiConfig {
 	@Bean
 	public OpenApiCustomizer globalResponsesAndHeadersCustomizer() {
 		return openApi -> {
-			// Ensure ApiErrorResponse schema is registered in components
 			Map<String, Schema> errorSchemas = ModelConverters.getInstance().read(ApiErrorResponse.class);
 			if (openApi.getComponents() != null) {
 				errorSchemas.forEach((name, schema) -> openApi.getComponents().addSchemas(name, schema));
@@ -77,26 +76,23 @@ public class OpenApiConfig {
 			openApi.getPaths().values().forEach(pathItem ->
 					pathItem.readOperations().forEach(operation -> {
 						operation.addParametersItem(requestIdHeader);
-
 						var responses = operation.getResponses();
+
+						// 400 applies to every endpoint (validation, malformed JSON, missing headers)
 						responses.putIfAbsent("400", new ApiResponse()
-								.description("Bad Request — Validation failure, invalid currency/precision, or missing required header")
+								.description("Bad Request — Validation failure, invalid parameter, or missing required header")
 								.content(jsonErrorContent));
-						responses.putIfAbsent("401", new ApiResponse()
-								.description("Unauthorized — Missing/expired JWT or invalid credentials/webhook secret")
-								.content(jsonErrorContent));
-						responses.putIfAbsent("403", new ApiResponse()
-								.description("Forbidden — Account blocked, wallet frozen/closed, or insufficient role permissions")
-								.content(jsonErrorContent));
-						responses.putIfAbsent("404", new ApiResponse()
-								.description("Not Found — User, wallet, merchant, or transaction reference not found")
-								.content(jsonErrorContent));
-						responses.putIfAbsent("409", new ApiResponse()
-								.description("Conflict — Duplicate resource, concurrent in-flight Idempotency-Key, or DB lock contention")
-								.content(jsonErrorContent));
-						responses.putIfAbsent("422", new ApiResponse()
-								.description("Unprocessable Entity — Insufficient balance, Idempotency-Key payload mismatch, refund cap exceeded, or invalid state")
-								.content(jsonErrorContent));
+
+						// 401 & 403 apply only to secured endpoints
+						boolean isSecured = operation.getSecurity() != null && !operation.getSecurity().isEmpty();
+						if (isSecured) {
+							responses.putIfAbsent("401", new ApiResponse()
+									.description("Unauthorized — Missing, invalid, or expired token/secret")
+									.content(jsonErrorContent));
+							responses.putIfAbsent("403", new ApiResponse()
+									.description("Forbidden — Account blocked, wallet frozen/closed, or insufficient role permissions")
+									.content(jsonErrorContent));
+						}
 					})
 			);
 		};
