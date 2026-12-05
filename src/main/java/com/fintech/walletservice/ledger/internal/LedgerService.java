@@ -40,6 +40,8 @@ public class LedgerService implements LedgerFacade {
 
 		Objects.requireNonNull(currency, "Currency must not be null");
 		BigDecimal scaledAmount = MoneyUtils.requirePositiveScale4(amount, "Ledger amount");
+		BigDecimal scaledDebitBalanceAfter = MoneyUtils.requireScale4(debitBalanceAfter, "Debit balanceAfter");
+		BigDecimal scaledCreditBalanceAfter = MoneyUtils.requireScale4(creditBalanceAfter, "Credit balanceAfter");
 		String normalizedCurrency = currency.toUpperCase().trim();
 
 		LedgerEntry debitEntry = LedgerEntry.builder()
@@ -47,7 +49,7 @@ public class LedgerService implements LedgerFacade {
 				.walletId(debitWalletId)
 				.entryType(EntryType.DEBIT)
 				.amount(scaledAmount)
-				.balanceAfter(debitBalanceAfter.setScale(4, RoundingMode.HALF_EVEN))
+				.balanceAfter(scaledDebitBalanceAfter)
 				.currency(normalizedCurrency)
 				.build();
 
@@ -56,7 +58,7 @@ public class LedgerService implements LedgerFacade {
 				.walletId(creditWalletId)
 				.entryType(EntryType.CREDIT)
 				.amount(scaledAmount)
-				.balanceAfter(creditBalanceAfter.setScale(4, RoundingMode.HALF_EVEN))
+				.balanceAfter(scaledCreditBalanceAfter)
 				.currency(normalizedCurrency)
 				.build();
 

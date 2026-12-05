@@ -1,12 +1,10 @@
 package com.fintech.walletservice.common.security;
 
-import org.springframework.core.env.Environment;
-import org.springframework.core.env.Profiles;
-import org.springframework.security.web.SecurityFilterChain;
-
 import com.nimbusds.jose.jwk.source.ImmutableSecret;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
@@ -21,12 +19,11 @@ import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
 import org.springframework.security.oauth2.server.resource.authentication.JwtGrantedAuthoritiesConverter;
-
+import org.springframework.security.web.SecurityFilterChain;
 
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
-
 
 @Configuration
 @EnableWebSecurity
@@ -43,7 +40,7 @@ public class SecurityConfig {
 
 	@Bean
 	public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
-		boolean isDevOrLocal = environment.acceptsProfiles( Profiles.of("dev", "local", "default"));
+		boolean isNonProd = environment.acceptsProfiles(Profiles.of("dev", "local", "test", "default"));
 
 		return http
 				.csrf(AbstractHttpConfigurer::disable)
@@ -54,16 +51,18 @@ public class SecurityConfig {
 							"/api/v1/auth/login",
 							"/api/v1/webhooks/payment-gateway",
 							"/actuator/health",
-							"/actuator/info",
-							"/actuator/prometheus"
+							"/actuator/info"
 					).permitAll();
 
-					if (isDevOrLocal) {
+					if (isNonProd) {
 						auth.requestMatchers(
 								"/v3/api-docs/**",
 								"/swagger-ui/**",
-								"/swagger-ui.html"
+								"/swagger-ui.html",
+								"/actuator/prometheus"
 						).permitAll();
+					} else {
+						auth.requestMatchers("/actuator/prometheus").hasRole("ADMIN");
 					}
 
 					auth.requestMatchers("/api/v1/admin/**").hasRole("ADMIN")
@@ -105,10 +104,8 @@ public class SecurityConfig {
 		return new BCryptPasswordEncoder();
 	}
 
-
 	private SecretKey getSecretKey() {
 		byte[] keyBytes = jwtProperties.secret().getBytes(StandardCharsets.UTF_8);
 		return new SecretKeySpec(keyBytes, "HmacSHA256");
 	}
 }
-
